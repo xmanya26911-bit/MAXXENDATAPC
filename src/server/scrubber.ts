@@ -1,7 +1,6 @@
 import fs from 'fs';
 import type { ScrubberReport, ScrubberReportItem } from '../types/vault';
 import { computeSha256File } from './crypto';
-import { safeResolveInside } from './paths';
 import { VaultStore } from './store';
 
 export async function runBitRotScrubber(store: VaultStore): Promise<ScrubberReport> {
@@ -14,16 +13,18 @@ export async function runBitRotScrubber(store: VaultStore): Promise<ScrubberRepo
   const now = Date.now();
 
   for (const item of db.items) {
-    const fullPath = safeResolveInside(store.rootDir, item.blobPath);
+    const blobRelPath = `blobs/${item.dedupId}.mxd`;
+    const fullPath = store.blobPathFor(item.dedupId);
+
     if (!fs.existsSync(fullPath)) {
       item.integrityStatus = 'missing';
       item.pcSynced = false;
       item.lastVerifiedAt = now;
       missingCount++;
       results.push({
-        id: item.id,
-        filename: item.filename,
-        blobPath: item.blobPath,
+        dedupId: item.dedupId,
+        originalFilename: item.originalFilename,
+        blobRelPath,
         expectedSha256: item.blobSha256,
         actualSha256: null,
         status: 'missing',
@@ -39,9 +40,9 @@ export async function runBitRotScrubber(store: VaultStore): Promise<ScrubberRepo
       item.lastVerifiedAt = now;
       verifiedCount++;
       results.push({
-        id: item.id,
-        filename: item.filename,
-        blobPath: item.blobPath,
+        dedupId: item.dedupId,
+        originalFilename: item.originalFilename,
+        blobRelPath,
         expectedSha256: item.blobSha256,
         actualSha256: actualSha,
         status: 'verified',
@@ -52,9 +53,9 @@ export async function runBitRotScrubber(store: VaultStore): Promise<ScrubberRepo
       item.lastVerifiedAt = now;
       corruptedCount++;
       results.push({
-        id: item.id,
-        filename: item.filename,
-        blobPath: item.blobPath,
+        dedupId: item.dedupId,
+        originalFilename: item.originalFilename,
+        blobRelPath,
         expectedSha256: item.blobSha256,
         actualSha256: actualSha,
         status: 'corrupted',

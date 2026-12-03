@@ -1,8 +1,8 @@
 import type {
-  AndroidPairingPayload,
   MediaItem,
   ScrubberReport,
   VaultHealth,
+  VaultPairingPayload,
 } from '../types/vault';
 
 let inMemorySessionToken: string | null = null;
@@ -44,17 +44,17 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
-export function mediaThumbUrl(id: string): string {
+export function mediaThumbUrl(dedupId: string): string {
   const st = inMemorySessionToken ? `?st=${encodeURIComponent(inMemorySessionToken)}` : '';
-  return `/api/media/${encodeURIComponent(id)}/thumb${st}`;
+  return `/api/media/${encodeURIComponent(dedupId)}/thumb${st}`;
 }
 
-export function mediaStreamUrl(id: string, download = false): string {
+export function mediaStreamUrl(dedupId: string, download = false): string {
   const params = new URLSearchParams();
   if (inMemorySessionToken) params.set('st', inMemorySessionToken);
   if (download) params.set('download', '1');
   const qs = params.toString();
-  return `/api/media/${encodeURIComponent(id)}/stream${qs ? `?${qs}` : ''}`;
+  return `/api/media/${encodeURIComponent(dedupId)}/stream${qs ? `?${qs}` : ''}`;
 }
 
 export async function fetchAuthStatus(): Promise<VaultHealth> {
@@ -64,7 +64,7 @@ export async function fetchAuthStatus(): Promise<VaultHealth> {
 export async function setupVault(params: {
   passphrase: string;
   confirmPassphrase: string;
-  importedSaltBase64?: string;
+  saltHex?: string;
   includeSamples: boolean;
 }): Promise<{ sessionToken: string; health: VaultHealth }> {
   const res = await apiFetch<{ sessionToken: string; health: VaultHealth }>('/api/auth/setup', {
@@ -75,7 +75,9 @@ export async function setupVault(params: {
   return res;
 }
 
-export async function unlockVault(passphrase: string): Promise<{ sessionToken: string; health: VaultHealth }> {
+export async function unlockVault(
+  passphrase: string
+): Promise<{ sessionToken: string; health: VaultHealth }> {
   const res = await apiFetch<{ sessionToken: string; health: VaultHealth }>('/api/auth/unlock', {
     method: 'POST',
     body: JSON.stringify({ passphrase }),
@@ -100,86 +102,69 @@ export async function fetchTimeline(): Promise<{
   return apiFetch('/api/timeline');
 }
 
-export async function uploadFileResumable(
+export async function uploadFileWeb(
   file: File,
   albums: string[],
   onProgress?: (pct: number) => void
 ): Promise<{ item: MediaItem; health: VaultHealth }> {
-  const { sessionId } = await apiFetch<{ sessionId: string }>('/api/upload/init', {
-    method: 'POST',
-    body: JSON.stringify({
-      filename: file.name,
-      mimeType: file.type || 'application/octet-stream',
-      sizeBytes: file.size,
-      capturedAt: file.lastModified || Date.now(),
-      isPreEncrypted: false,
-      albums,
-    }),
-  });
+  if (onProgress) onProgress(25);
+  const buffer = await file.arrayBuffer();
+  if (onProgress) onProgress(60);
 
-  const CHUNK_SIZE = 2 * 1024 * 1024;
-  let offset = 0;
-
-  while (offset < file.size || (file.size === 0 && offset === 0)) {
-    const slice = file.slice(offset, offset + CHUNK_SIZE);
-    const buf = await slice.arrayBuffer();
-    const headers = new Headers();
-    if (inMemorySessionToken) headers.set('Authorization', `Bearer ${inMemorySessionToken}`);
-    headers.set('Content-Type', 'application/octet-stream');
-
-    const chunkRes = await fetch(
-      `/api/upload/chunk?sessionId=${encodeURIComponent(sessionId)}&offset=${offset}`,
-      {
-        method: 'PUT',
-        headers,
-        body: buf,
-      }
-    );
-
-    if (!chunkRes.ok) {
-      const errJson = (await chunkRes.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errJson.error || 'Chunk upload failed.');
-    }
-
-    offset += buf.byteLength;
-    if (onProgress && file.size > 0) {
-      onProgress(Math.min(95, Math.round((offset / file.size) * 95)));
-    }
-    if (file.size === 0) break;
+  const headers = new Headers();
+  if (inMemorySessionToken) headers.set('Authorization', `Bearer ${inMemorySessionToken}`);
+  headers.set('Content-Type', 'application/octet-stream');
+  headers.set('X-Original-Filename', encodeURIComponent(file.name));
+  headers.set('X-Mime-Type', file.type || 'application/octet-stream');
+  headers.set('X-Capture-Timestamp', String(file.lastModified || Date.now()));
+  if (albums.length > 0) {
+    headers.set('X-Albums', albums.map((a) => encodeURIComponent(a)).join(','));
   }
 
-  const completed = await apiFetch<{ item: MediaItem; health: VaultHealth }>('/api/upload/complete', {
+  const res = await fetch('/api/web-upload', {
     method: 'POST',
-    body: JSON.stringify({ sessionId, albums, fromPhone: false }),
+    headers,
+    body: buffer,
   });
 
+  const data = (await res.json().catch(() => ({}))) as {
+    item?: MediaItem;
+    health?: VaultHealth;
+    error?: string;
+    message?: string;
+  };
+
+  if (!res.ok) {
+    throw new Error(data.message || data.error || `Upload failed (${res.status})`);
+  }
+
   if (onProgress) onProgress(100);
-  return completed;
+  return { item: data.item!, health: data.health! };
 }
 
 export async function updateMediaItem(
-  id: string,
+  dedupId: string,
   patch: {
     favorite?: boolean;
     albums?: string[];
     action?: 'trash' | 'restore';
-    filename?: string;
+    originalFilename?: string;
   }
 ): Promise<{ item: MediaItem; albums?: string[]; health: VaultHealth }> {
-  return apiFetch(`/api/media/${encodeURIComponent(id)}`, {
+  return apiFetch(`/api/media/${encodeURIComponent(dedupId)}`, {
     method: 'PATCH',
     body: JSON.stringify(patch),
   });
 }
 
-export async function purgeMediaPermanently(id: string): Promise<{ health: VaultHealth }> {
-  return apiFetch(`/api/media/${encodeURIComponent(id)}`, {
+export async function purgeMediaPermanently(dedupId: string): Promise<{ health: VaultHealth }> {
+  return apiFetch(`/api/media/${encodeURIComponent(dedupId)}`, {
     method: 'DELETE',
   });
 }
 
-export async function runAiTagging(id: string): Promise<{ item: MediaItem }> {
-  return apiFetch(`/api/media/${encodeURIComponent(id)}/ai-tag`, {
+export async function runAiTagging(dedupId: string): Promise<{ item: MediaItem }> {
+  return apiFetch(`/api/media/${encodeURIComponent(dedupId)}/ai-tag`, {
     method: 'POST',
   });
 }
@@ -187,22 +172,20 @@ export async function runAiTagging(id: string): Promise<{ item: MediaItem }> {
 export interface SanitizedSettingsResponse {
   config: {
     autoLockMinutes: number;
-    hfBucket: {
-      bucketName: string;
-      endpoint: string;
-      accessKeyId: string;
-      secretAccessKey: string;
-      hasSecretAccessKey: boolean;
-    };
-    githubLedger: {
-      owner: string;
-      repo: string;
-      branch: string;
-      token: string;
-      hasToken: boolean;
-    };
+    pcToken: string;
+    hfEndpoint: string;
+    hfBucket: string;
+    hfPrefix: string;
+    hfRegion: string;
+    hfAccessKey: string;
+    hasHfSecretKey: boolean;
+    githubOwner: string;
+    githubRepo: string;
+    githubBranch: string;
+    githubManifestPath: string;
+    hasGithubPat: boolean;
   };
-  pairingPayload: AndroidPairingPayload;
+  pairingPayload: VaultPairingPayload;
 }
 
 export async function fetchSettings(): Promise<SanitizedSettingsResponse> {
@@ -211,18 +194,18 @@ export async function fetchSettings(): Promise<SanitizedSettingsResponse> {
 
 export async function saveSettings(payload: {
   autoLockMinutes: number;
-  hfBucket: {
-    bucketName: string;
-    endpoint: string;
-    accessKeyId: string;
-    secretAccessKey?: string;
-  };
-  githubLedger: {
-    owner: string;
-    repo: string;
-    branch: string;
-    token?: string;
-  };
+  pcToken: string;
+  hfEndpoint: string;
+  hfBucket: string;
+  hfPrefix: string;
+  hfRegion: string;
+  hfAccessKey: string;
+  hfSecretKey?: string;
+  githubOwner: string;
+  githubRepo: string;
+  githubBranch: string;
+  githubManifestPath: string;
+  githubPat?: string;
 }): Promise<{ ok: boolean; health: VaultHealth }> {
   return apiFetch('/api/settings', {
     method: 'PUT',
@@ -234,13 +217,15 @@ export async function runScrubber(): Promise<{ report: ScrubberReport; health: V
   return apiFetch('/api/scrubber/run', { method: 'POST' });
 }
 
-export async function repairCorruptedBlob(id: string): Promise<{ item: MediaItem; health: VaultHealth }> {
-  return apiFetch(`/api/scrubber/repair/${encodeURIComponent(id)}`, { method: 'POST' });
+export async function repairCorruptedBlob(
+  dedupId: string
+): Promise<{ item: MediaItem; health: VaultHealth }> {
+  return apiFetch(`/api/scrubber/repair/${encodeURIComponent(dedupId)}`, { method: 'POST' });
 }
 
 export async function syncPendingToHF(): Promise<{
   uploaded: number;
-  failed: Array<{ id: string; error: string }>;
+  failed: Array<{ dedupId: string; error: string }>;
   health: VaultHealth;
 }> {
   return apiFetch('/api/sync/hf', { method: 'POST' });
@@ -264,7 +249,6 @@ export async function pushGitHubLedger(): Promise<{
 
 export async function restoreGitHubLedger(): Promise<{
   restoredItems: number;
-  albumsCount: number;
   health: VaultHealth;
 }> {
   return apiFetch('/api/sync/github/restore', { method: 'POST' });

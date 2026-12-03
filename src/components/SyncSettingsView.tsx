@@ -7,6 +7,7 @@ import {
   HardDrive,
   RefreshCw,
   Save,
+  Shield,
   UploadCloud,
 } from 'lucide-react';
 import {
@@ -37,17 +38,22 @@ export function SyncSettingsView({
   linkedFolderNotice,
 }: SyncSettingsViewProps) {
   const [autoLockMinutes, setAutoLockMinutes] = useState(30);
-  const [bucketName, setBucketName] = useState('');
-  const [endpoint, setEndpoint] = useState('https://s3.huggingface.co');
-  const [accessKeyId, setAccessKeyId] = useState('');
-  const [secretAccessKey, setSecretAccessKey] = useState('');
-  const [hasSavedSecret, setHasSavedSecret] = useState(false);
+  const [pcToken, setPcToken] = useState('');
 
-  const [ghOwner, setGhOwner] = useState('');
-  const [ghRepo, setGhRepo] = useState('');
-  const [ghBranch, setGhBranch] = useState('main');
-  const [ghToken, setGhToken] = useState('');
-  const [hasSavedGhToken, setHasSavedGhToken] = useState(false);
+  const [hfEndpoint, setHfEndpoint] = useState('https://s3.huggingface.co');
+  const [hfBucket, setHfBucket] = useState('');
+  const [hfPrefix, setHfPrefix] = useState('maxxendata');
+  const [hfRegion, setHfRegion] = useState('us-east-1');
+  const [hfAccessKey, setHfAccessKey] = useState('');
+  const [hfSecretKey, setHfSecretKey] = useState('');
+  const [hasHfSecretKey, setHasHfSecretKey] = useState(false);
+
+  const [githubOwner, setGithubOwner] = useState('');
+  const [githubRepo, setGithubRepo] = useState('');
+  const [githubBranch, setGithubBranch] = useState('main');
+  const [githubManifestPath, setGithubManifestPath] = useState('manifest.enc');
+  const [githubPat, setGithubPat] = useState('');
+  const [hasGithubPat, setHasGithubPat] = useState(false);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -56,14 +62,18 @@ export function SyncSettingsView({
     fetchSettings()
       .then((res) => {
         setAutoLockMinutes(res.config.autoLockMinutes);
-        setBucketName(res.config.hfBucket.bucketName);
-        setEndpoint(res.config.hfBucket.endpoint || 'https://s3.huggingface.co');
-        setAccessKeyId(res.config.hfBucket.accessKeyId);
-        setHasSavedSecret(res.config.hfBucket.hasSecretAccessKey);
-        setGhOwner(res.config.githubLedger.owner);
-        setGhRepo(res.config.githubLedger.repo);
-        setGhBranch(res.config.githubLedger.branch || 'main');
-        setHasSavedGhToken(res.config.githubLedger.hasToken);
+        setPcToken(res.config.pcToken);
+        setHfEndpoint(res.config.hfEndpoint || 'https://s3.huggingface.co');
+        setHfBucket(res.config.hfBucket);
+        setHfPrefix(res.config.hfPrefix || 'maxxendata');
+        setHfRegion(res.config.hfRegion || 'us-east-1');
+        setHfAccessKey(res.config.hfAccessKey);
+        setHasHfSecretKey(res.config.hasHfSecretKey);
+        setGithubOwner(res.config.githubOwner);
+        setGithubRepo(res.config.githubRepo);
+        setGithubBranch(res.config.githubBranch || 'main');
+        setGithubManifestPath(res.config.githubManifestPath || 'manifest.enc');
+        setHasGithubPat(res.config.hasGithubPat);
       })
       .catch(() => {});
   }, []);
@@ -75,27 +85,27 @@ export function SyncSettingsView({
     try {
       const res = await saveSettings({
         autoLockMinutes,
-        hfBucket: {
-          bucketName,
-          endpoint,
-          accessKeyId,
-          ...(secretAccessKey ? { secretAccessKey } : {}),
-        },
-        githubLedger: {
-          owner: ghOwner,
-          repo: ghRepo,
-          branch: ghBranch,
-          ...(ghToken ? { token: ghToken } : {}),
-        },
+        pcToken,
+        hfEndpoint,
+        hfBucket,
+        hfPrefix,
+        hfRegion,
+        hfAccessKey,
+        ...(hfSecretKey ? { hfSecretKey } : {}),
+        githubOwner,
+        githubRepo,
+        githubBranch,
+        githubManifestPath,
+        ...(githubPat ? { githubPat } : {}),
       });
       onHealthUpdate(res.health);
-      if (secretAccessKey) {
-        setHasSavedSecret(true);
-        setSecretAccessKey('');
+      if (hfSecretKey) {
+        setHasHfSecretKey(true);
+        setHfSecretKey('');
       }
-      if (ghToken) {
-        setHasSavedGhToken(true);
-        setGhToken('');
+      if (githubPat) {
+        setHasGithubPat(true);
+        setGithubPat('');
       }
       setFeedback({ type: 'ok', text: 'Sync & security settings saved to vault database.' });
     } catch (err) {
@@ -126,7 +136,7 @@ export function SyncSettingsView({
           4-Layer Hybrid Sync &amp; Storage Configuration
         </h2>
         <p className="text-sm text-zinc-400 mt-1">
-          Configure Windows <span className="font-mono">D:\MAXXENDATA</span> local access, Hugging Face S3 Bucket blob backup, and your private GitHub encrypted manifest ledger.
+          Configure Windows <span className="font-mono">D:\MAXXENDATA</span> local access, Android Bearer token, Hugging Face S3 Bucket keys, and GitHub <span className="font-mono">manifest.enc</span> ledger.
         </p>
       </div>
 
@@ -143,7 +153,6 @@ export function SyncSettingsView({
         </div>
       )}
 
-      {/* Layer 2: Windows D:\MAXXENDATA Folder Link */}
       <section className="rounded-2xl border border-[#27272A] bg-[#121216] p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
@@ -153,7 +162,7 @@ export function SyncSettingsView({
                 Layer 2 — Local Storage Root ({health.environment === 'windows-d' ? 'D:\\MAXXENDATA' : 'Sandbox'})
               </h3>
               <p className="text-xs text-zinc-400 mt-0.5">
-                Active server path: <span className="font-mono text-zinc-200">{health.vaultRootDir}</span>
+                Active server path: <span className="font-mono text-zinc-200">{health.vaultRoot}</span>
               </p>
             </div>
           </div>
@@ -173,12 +182,51 @@ export function SyncSettingsView({
             Browser File System Access linked: {linkedFolderName}
           </p>
         )}
-        {linkedFolderNotice && (
-          <p className="text-xs text-amber-300">{linkedFolderNotice}</p>
-        )}
+        {linkedFolderNotice && <p className="text-xs text-amber-300">{linkedFolderNotice}</p>}
       </section>
 
       <form onSubmit={handleSave} className="space-y-6">
+        <section className="rounded-2xl border border-[#27272A] bg-[#121216] p-6 space-y-3">
+          <div className="flex items-center gap-2.5">
+            <Shield className="w-5 h-5 text-blue-400" />
+            <h3 className="text-base font-semibold text-white">
+              Layer 1 &amp; 2 — Android Companion Auth (<span className="font-mono text-sm">pcToken</span>)
+            </h3>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+            <div>
+              <label htmlFor="pc-token" className="block text-xs text-zinc-400 mb-1">
+                Bearer Token (<span className="font-mono">Authorization: Bearer &lt;pcToken&gt;</span>, leave blank to disable)
+              </label>
+              <input
+                id="pc-token"
+                type="text"
+                value={pcToken}
+                onChange={(e) => setPcToken(e.target.value)}
+                placeholder="Optional Bearer token for PcVaultClient.kt"
+                className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="autolock-select" className="block text-xs text-zinc-400 mb-1">
+                In-Memory Master Key Auto-Lock
+              </label>
+              <select
+                id="autolock-select"
+                value={autoLockMinutes}
+                onChange={(e) => setAutoLockMinutes(Number(e.target.value))}
+                className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+              >
+                <option value={5}>5 minutes</option>
+                <option value={15}>15 minutes</option>
+                <option value={30}>30 minutes</option>
+                <option value={60}>60 minutes</option>
+                <option value={120}>120 minutes</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Layer 3: Hugging Face Storage Bucket (S3) */}
           <section className="rounded-2xl border border-[#27272A] bg-[#121216] p-6 space-y-4">
@@ -190,49 +238,75 @@ export function SyncSettingsView({
             </div>
 
             <div className="space-y-3">
-              <div>
-                <label htmlFor="hf-bucket" className="block text-xs text-zinc-400 mb-1">Bucket Name</label>
-                <input
-                  id="hf-bucket"
-                  type="text"
-                  value={bucketName}
-                  onChange={(e) => setBucketName(e.target.value)}
-                  placeholder="maxxendata-vault-bucket"
-                  className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="hf-bucket" className="block text-xs text-zinc-400 mb-1">Bucket Name</label>
+                  <input
+                    id="hf-bucket"
+                    type="text"
+                    value={hfBucket}
+                    onChange={(e) => setHfBucket(e.target.value)}
+                    placeholder="maxxendata-vault"
+                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="hf-prefix" className="block text-xs text-zinc-400 mb-1">Key Prefix</label>
+                  <input
+                    id="hf-prefix"
+                    type="text"
+                    value={hfPrefix}
+                    onChange={(e) => setHfPrefix(e.target.value)}
+                    placeholder="maxxendata"
+                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
               </div>
-              <div>
-                <label htmlFor="hf-endpoint" className="block text-xs text-zinc-400 mb-1">S3 Endpoint</label>
-                <input
-                  id="hf-endpoint"
-                  type="url"
-                  value={endpoint}
-                  onChange={(e) => setEndpoint(e.target.value)}
-                  placeholder="https://s3.huggingface.co"
-                  className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
-                />
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <label htmlFor="hf-endpoint" className="block text-xs text-zinc-400 mb-1">S3 Endpoint</label>
+                  <input
+                    id="hf-endpoint"
+                    type="url"
+                    value={hfEndpoint}
+                    onChange={(e) => setHfEndpoint(e.target.value)}
+                    placeholder="https://s3.huggingface.co"
+                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="hf-region" className="block text-xs text-zinc-400 mb-1">Region</label>
+                  <input
+                    id="hf-region"
+                    type="text"
+                    value={hfRegion}
+                    onChange={(e) => setHfRegion(e.target.value)}
+                    placeholder="us-east-1"
+                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
               </div>
               <div>
                 <label htmlFor="hf-key" className="block text-xs text-zinc-400 mb-1">Access Key ID (HFAK...)</label>
                 <input
                   id="hf-key"
                   type="text"
-                  value={accessKeyId}
-                  onChange={(e) => setAccessKeyId(e.target.value)}
+                  value={hfAccessKey}
+                  onChange={(e) => setHfAccessKey(e.target.value)}
                   placeholder="HFAK..."
                   className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
                 />
               </div>
               <div>
                 <label htmlFor="hf-secret" className="block text-xs text-zinc-400 mb-1">
-                  Secret Access Key {hasSavedSecret ? '(saved — enter new to replace)' : ''}
+                  Secret Access Key {hasHfSecretKey ? '(saved — enter new to replace)' : ''}
                 </label>
                 <input
                   id="hf-secret"
                   type="password"
-                  value={secretAccessKey}
-                  onChange={(e) => setSecretAccessKey(e.target.value)}
-                  placeholder={hasSavedSecret ? '••••••••••••••••' : 'Enter S3 secret access key'}
+                  value={hfSecretKey}
+                  onChange={(e) => setHfSecretKey(e.target.value)}
+                  placeholder={hasHfSecretKey ? '••••••••••••••••' : 'Enter S3 secret access key'}
                   className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
                 />
               </div>
@@ -287,8 +361,8 @@ export function SyncSettingsView({
                   <input
                     id="gh-owner"
                     type="text"
-                    value={ghOwner}
-                    onChange={(e) => setGhOwner(e.target.value)}
+                    value={githubOwner}
+                    onChange={(e) => setGithubOwner(e.target.value)}
                     placeholder="username"
                     className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
                   />
@@ -298,34 +372,47 @@ export function SyncSettingsView({
                   <input
                     id="gh-repo"
                     type="text"
-                    value={ghRepo}
-                    onChange={(e) => setGhRepo(e.target.value)}
+                    value={githubRepo}
+                    onChange={(e) => setGithubRepo(e.target.value)}
                     placeholder="maxxendata-ledger"
                     className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
                   />
                 </div>
               </div>
-              <div>
-                <label htmlFor="gh-branch" className="block text-xs text-zinc-400 mb-1">Branch</label>
-                <input
-                  id="gh-branch"
-                  type="text"
-                  value={ghBranch}
-                  onChange={(e) => setGhBranch(e.target.value)}
-                  placeholder="main"
-                  className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="gh-branch" className="block text-xs text-zinc-400 mb-1">Branch</label>
+                  <input
+                    id="gh-branch"
+                    type="text"
+                    value={githubBranch}
+                    onChange={(e) => setGithubBranch(e.target.value)}
+                    placeholder="main"
+                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="gh-manifest" className="block text-xs text-zinc-400 mb-1">Manifest Path</label>
+                  <input
+                    id="gh-manifest"
+                    type="text"
+                    value={githubManifestPath}
+                    onChange={(e) => setGithubManifestPath(e.target.value)}
+                    placeholder="manifest.enc"
+                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
               </div>
               <div>
                 <label htmlFor="gh-token" className="block text-xs text-zinc-400 mb-1">
-                  Personal Access Token {hasSavedGhToken ? '(saved — enter new to replace)' : ''}
+                  GitHub PAT {hasGithubPat ? '(saved — enter new to replace)' : ''}
                 </label>
                 <input
                   id="gh-token"
                   type="password"
-                  value={ghToken}
-                  onChange={(e) => setGhToken(e.target.value)}
-                  placeholder={hasSavedGhToken ? '••••••••••••••••' : 'github_pat_...'}
+                  value={githubPat}
+                  onChange={(e) => setGithubPat(e.target.value)}
+                  placeholder={hasGithubPat ? '••••••••••••••••' : 'github_pat_...'}
                   className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
                 />
               </div>
@@ -338,13 +425,13 @@ export function SyncSettingsView({
                 onClick={() =>
                   runAction('gh-push', async () => {
                     const res = await pushGitHubLedger();
-                    return `Encrypted manifest.enc pushed (${res.itemCount} entries, commit ${res.commitSha.slice(0, 7)}).`;
+                    return `Encrypted ${githubManifestPath} merged & pushed (${res.itemCount} entries, commit ${res.commitSha.slice(0, 7)}).`;
                   })
                 }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-[#24242D] disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5 text-blue-400" />
-                <span>{busyAction === 'gh-push' ? 'Pushing...' : 'Push Encrypted manifest.enc'}</span>
+                <span>{busyAction === 'gh-push' ? 'Syncing...' : 'Merge & Push manifest.enc'}</span>
               </button>
 
               <button
@@ -353,7 +440,7 @@ export function SyncSettingsView({
                 onClick={() =>
                   runAction('gh-restore', async () => {
                     const res = await restoreGitHubLedger();
-                    return `Restored ${res.restoredItems} encrypted index entries from GitHub Ledger.`;
+                    return `Merged ${res.restoredItems} encrypted entries from GitHub Ledger.`;
                   })
                 }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-[#24242D] disabled:opacity-50 cursor-pointer"
@@ -365,30 +452,11 @@ export function SyncSettingsView({
           </section>
         </div>
 
-        {/* Auto-lock + Save */}
-        <div className="rounded-2xl border border-[#27272A] bg-[#121216] px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <label htmlFor="autolock-select" className="text-xs font-medium text-zinc-300">
-              In-Memory Master Key Auto-Lock
-            </label>
-            <select
-              id="autolock-select"
-              value={autoLockMinutes}
-              onChange={(e) => setAutoLockMinutes(Number(e.target.value))}
-              className="rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-1.5 text-xs text-white focus:border-blue-500 focus:outline-none"
-            >
-              <option value={5}>5 minutes</option>
-              <option value={15}>15 minutes</option>
-              <option value={30}>30 minutes</option>
-              <option value={60}>60 minutes</option>
-              <option value={120}>120 minutes</option>
-            </select>
-          </div>
-
+        <div className="flex justify-end">
           <button
             type="submit"
             disabled={busyAction !== null}
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50 transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50 transition-colors cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
             <span>{busyAction === 'save' ? 'Saving...' : 'Save Configuration'}</span>

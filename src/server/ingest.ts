@@ -6,19 +6,15 @@ import {
   MXD_IV_BYTES,
   MXD_MAGIC,
   MXD_TAG_BYTES,
+  computeDedupIdBuffer,
   computeDedupIdStream,
   computeSha256File,
-  decryptMxdBuffer,
   encryptMxdBuffer,
 } from './crypto';
-import { safeResolveInside } from './paths';
+import { sanitizeIdentifier } from './paths';
 import { VaultStore, writeBufferAtomic } from './store';
 import { triggerBackgroundSync } from './sync';
 
-/**
- * Streams plaintext file into [4-byte MXD1][12-byte IV][16-byte tag][ciphertext]
- * without loading entire large 4K video files into RAM.
- */
 export async function encryptFileToMxdStream(
   srcPlaintextPath: string,
   destMxdPath: string,
@@ -33,7 +29,6 @@ export async function encryptFileToMxdStream(
 
   const fd = fs.openSync(tmpDest, 'w');
   try {
-    // Write header [MXD1][IV][16-byte tag placeholder]
     const header = Buffer.alloc(MXD_MAGIC.length + MXD_IV_BYTES + MXD_TAG_BYTES);
     MXD_MAGIC.copy(header, 0);
     iv.copy(header, MXD_MAGIC.length);
@@ -58,7 +53,6 @@ export async function encryptFileToMxdStream(
             offset += finalBuf.length;
           }
           const tag = cipher.getAuthTag();
-          // Patch 16-byte GCM tag at offset 16 (right after MXD1 + 12-byte IV)
           fs.writeSync(fd, tag, 0, MXD_TAG_BYTES, MXD_MAGIC.length + MXD_IV_BYTES);
           resolve();
         } catch (err) {
@@ -98,22 +92,24 @@ function buildVideoThumbSvg(filename: string, sizeBytes: number): Buffer {
   <rect width="640" height="480" fill="url(#bg)"/>
   <circle cx="320" cy="220" r="44" fill="#2563eb" fill-opacity="0.2" stroke="#3b82f6" stroke-width="2"/>
   <polygon points="308,200 308,240 344,220" fill="#f4f4f5"/>
-  <text x="320" y="305" text-anchor="middle" fill="#e4e4e7" font-family="sans-serif" font-size="18" font-weight="600">${safeName}</text>
+  <text x="320" y="305" text-anchor="middle" fill="#e4e4f5" font-family="sans-serif" font-size="18" font-weight="600">${safeName}</text>
   <text x="320" y="332" text-anchor="middle" fill="#a1a1aa" font-family="monospace" font-size="13">ENCRYPTED VIDEO · ${mb} MB</text>
 </svg>`;
   return Buffer.from(svg, 'utf8');
 }
 
-export async function ingestUploadedFile(
+/**
+ * Encrypts and stores a file uploaded from the PC web browser or local sample seeding.
+ * Stores blobs/<dedupId>.mxd and thumbs/<dedupId>.thumb.mxd.
+ */
+export async function ingestWebPlaintext(
   store: VaultStore,
   options: {
-    tempFilePath: string;
-    filename: string;
+    plaintextBuffer?: Buffer;
+    plaintextPath?: string;
+    originalFilename: string;
     mimeType: string;
-    capturedAt: number;
-    isPreEncrypted: boolean;
-    providedDedupId?: string;
-    providedThumbBase64?: string;
+    captureTimestamp: number;
     albums?: string[];
     fromPhone?: boolean;
     favorite?: boolean;
@@ -125,91 +121,63 @@ export async function ingestUploadedFile(
   const masterKey = store.getMasterKey();
   const db = store.getDatabase();
 
-  const mediaKind: 'photo' | 'video' = options.mimeType.startsWith('video/')
-    ? 'video'
-    : 'photo';
-
-  let dedupId = options.providedDedupId?.trim() || '';
-  if (!options.isPreEncrypted) {
-    dedupId = await computeDedupIdStream(masterKey, options.tempFilePath);
-  } else if (!dedupId) {
-    // Pre-encrypted upload without dedupId: decrypt briefly to compute HMAC-SHA256 dedupId
-    const encBuf = fs.readFileSync(options.tempFilePath);
-    const { plaintext } = decryptMxdBuffer(encBuf, masterKey);
-    dedupId = crypto.createHmac('sha256', masterKey).update(plaintext).digest('hex');
-  }
-
-  const duplicate = db.items.find((i) => i.dedupId === dedupId);
-  if (duplicate) {
-    return { duplicate: true, existing: duplicate };
-  }
-
-  const id = crypto.randomUUID();
-  const dateObj = new Date(options.capturedAt || Date.now());
-  const year = dateObj.getUTCFullYear();
-  const month = dateObj.getUTCMonth() + 1;
-  const monthStr = String(month).padStart(2, '0');
-
-  const blobRelPath = `blobs/${year}/${monthStr}/${id}.mxd`;
-  const thumbRelPath = `thumbs/${id}.mxd.thumb`;
-  const blobFullPath = safeResolveInside(store.rootDir, blobRelPath);
-  const thumbFullPath = safeResolveInside(store.rootDir, thumbRelPath);
-
-  const rawStat = fs.statSync(options.tempFilePath);
-  let plaintextSize = rawStat.size;
-
-  if (options.isPreEncrypted) {
-    // Verify decryption with masterKey (handles both primary and Android tag-at-end layouts)
-    const encBuf = fs.readFileSync(options.tempFilePath);
-    const { plaintext } = decryptMxdBuffer(encBuf, masterKey);
-    plaintextSize = plaintext.length;
-    writeBufferAtomic(blobFullPath, encBuf);
+  let dedupId: string;
+  let originalSizeBytes: number;
+  if (options.plaintextBuffer) {
+    dedupId = computeDedupIdBuffer(masterKey, options.plaintextBuffer);
+    originalSizeBytes = options.plaintextBuffer.length;
+  } else if (options.plaintextPath) {
+    dedupId = await computeDedupIdStream(masterKey, options.plaintextPath);
+    originalSizeBytes = fs.statSync(options.plaintextPath).size;
   } else {
-    await encryptFileToMxdStream(options.tempFilePath, blobFullPath, masterKey);
+    throw new Error('Either plaintextBuffer or plaintextPath is required.');
   }
 
-  const encStat = fs.statSync(blobFullPath);
+  const existing = db.items.find((i) => i.dedupId === dedupId);
+  if (existing) {
+    return { duplicate: true, existing };
+  }
+
+  const blobFullPath = store.blobPathFor(dedupId);
+  const thumbFullPath = store.thumbPathFor(dedupId);
+  const isVideo = options.mimeType.startsWith('video/');
+
+  if (options.plaintextBuffer) {
+    writeBufferAtomic(blobFullPath, encryptMxdBuffer(options.plaintextBuffer, masterKey));
+  } else if (options.plaintextPath) {
+    await encryptFileToMxdStream(options.plaintextPath, blobFullPath, masterKey);
+  }
+
+  if (!isVideo) {
+    fs.mkdirSync(path.dirname(thumbFullPath), { recursive: true });
+    fs.copyFileSync(blobFullPath, thumbFullPath);
+  } else {
+    const svg = buildVideoThumbSvg(options.originalFilename, originalSizeBytes);
+    writeBufferAtomic(thumbFullPath, encryptMxdBuffer(svg, masterKey));
+  }
+
+  const encryptedSizeBytes = fs.statSync(blobFullPath).size;
+  const thumbSizeBytes = fs.statSync(thumbFullPath).size;
   const blobSha256 = await computeSha256File(blobFullPath);
 
-  // Encrypted thumbnail
-  if (options.providedThumbBase64) {
-    const thumbBuf = Buffer.from(options.providedThumbBase64, 'base64');
-    // Accept pre-encrypted MXD1 thumbnail or encrypt raw thumbnail bytes
-    if (thumbBuf.subarray(0, 4).equals(MXD_MAGIC)) {
-      writeBufferAtomic(thumbFullPath, thumbBuf);
-    } else {
-      writeBufferAtomic(thumbFullPath, encryptMxdBuffer(thumbBuf, masterKey));
-    }
-  } else if (mediaKind === 'photo') {
-    if (options.isPreEncrypted) {
-      fs.mkdirSync(path.dirname(thumbFullPath), { recursive: true });
-      fs.copyFileSync(blobFullPath, thumbFullPath);
-    } else {
-      await encryptFileToMxdStream(options.tempFilePath, thumbFullPath, masterKey);
-    }
-  } else {
-    const svgBuf = buildVideoThumbSvg(options.filename, plaintextSize);
-    writeBufferAtomic(thumbFullPath, encryptMxdBuffer(svgBuf, masterKey));
-  }
-
   const newItem: MediaItem = {
-    id,
-    filename: path.basename(options.filename) || `${id}.bin`,
+    uuid: crypto.randomUUID(),
+    originalFilename: path.basename(options.originalFilename) || `${dedupId.slice(0, 12)}.bin`,
     mimeType: options.mimeType || 'application/octet-stream',
-    mediaKind,
-    sizeBytes: plaintextSize,
-    encryptedSizeBytes: encStat.size,
-    capturedAt: options.capturedAt || Date.now(),
-    uploadedAt: Date.now(),
-    year,
-    month,
-    blobPath: blobRelPath,
-    thumbPath: thumbRelPath,
+    captureTimestamp: options.captureTimestamp || Date.now(),
+    importedAt: Date.now(),
+    originalSizeBytes,
+    encryptedSizeBytes,
+    thumbSizeBytes,
     dedupId,
     blobSha256,
-    phoneSynced: Boolean(options.fromPhone),
+    isVideo,
+    durationMs: 0,
+    width: 0,
+    height: 0,
     pcSynced: true,
     hfSynced: false,
+    phoneSynced: Boolean(options.fromPhone),
     githubSynced: false,
     favorite: Boolean(options.favorite),
     albums: Array.isArray(options.albums) ? options.albums.filter(Boolean) : [],
@@ -224,24 +192,161 @@ export async function ingestUploadedFile(
 
   const freshDb = store.getDatabase();
   for (const album of newItem.albums) {
-    if (!freshDb.albums.includes(album)) {
-      freshDb.albums.push(album);
-    }
+    if (!freshDb.albums.includes(album)) freshDb.albums.push(album);
   }
   freshDb.items.push(newItem);
   store.saveDatabase(freshDb);
 
-  // Trigger non-blocking Layer 3/4 sync if configured
-  triggerBackgroundSync(store, newItem.id);
+  triggerBackgroundSync(store, newItem.dedupId);
 
   return { item: newItem };
+}
+
+export interface AndroidChunkHeaders {
+  uploadUuid: string;
+  dedupId: string;
+  blobSha256: string;
+  chunkIndex: number;
+  totalChunks: number;
+  chunkOffset: number;
+  fileSize: number;
+  originalFilename: string;
+  mimeType: string;
+  captureTimestamp: number;
+}
+
+/**
+ * Handles a 2 MB chunk from Android PcVaultClient.kt into tmp/<uploadUuid>/chunk_<index>.part.
+ * Once all chunks 0..totalChunks-1 arrive, assembles blobs/<dedupId>.mxd, verifies SHA-256,
+ * writes vault.json metadata, and removes tmp/<uploadUuid>/.
+ */
+export async function handleAndroidChunkUpload(
+  store: VaultStore,
+  headers: AndroidChunkHeaders,
+  chunkData: Buffer
+): Promise<{
+  completed: boolean;
+  uploadedChunks: number;
+  dedupId: string;
+  blobSha256?: string;
+}> {
+  const uploadUuid = sanitizeIdentifier(headers.uploadUuid, 'X-Upload-Uuid');
+  const dedupId = sanitizeIdentifier(headers.dedupId, 'X-Dedup-Id').toLowerCase();
+  const expectedSha256 = headers.blobSha256.trim().toLowerCase();
+
+  if (headers.totalChunks < 1 || headers.chunkIndex < 0 || headers.chunkIndex >= headers.totalChunks) {
+    throw new Error('Invalid chunk index or totalChunks.');
+  }
+
+  const uploadTmpDir = store.tmpDirForUpload(uploadUuid);
+  fs.mkdirSync(uploadTmpDir, { recursive: true });
+
+  const chunkPath = path.join(uploadTmpDir, `chunk_${headers.chunkIndex}.part`);
+  writeBufferAtomic(chunkPath, chunkData);
+
+  // Check how many of 0..totalChunks-1 are present
+  let presentCount = 0;
+  for (let i = 0; i < headers.totalChunks; i++) {
+    if (fs.existsSync(path.join(uploadTmpDir, `chunk_${i}.part`))) {
+      presentCount++;
+    }
+  }
+
+  if (presentCount < headers.totalChunks) {
+    return {
+      completed: false,
+      uploadedChunks: presentCount,
+      dedupId,
+    };
+  }
+
+  // All chunks present: assemble sequentially into assembled.mxd
+  const assembledPath = path.join(uploadTmpDir, `assembled_${crypto.randomBytes(4).toString('hex')}.mxd`);
+  const outFd = fs.openSync(assembledPath, 'w');
+  try {
+    for (let i = 0; i < headers.totalChunks; i++) {
+      const partBuf = fs.readFileSync(path.join(uploadTmpDir, `chunk_${i}.part`));
+      fs.writeSync(outFd, partBuf, 0, partBuf.length);
+    }
+  } finally {
+    fs.closeSync(outFd);
+  }
+
+  const actualSha256 = await computeSha256File(assembledPath);
+  if (expectedSha256 && actualSha256 !== expectedSha256) {
+    fs.unlinkSync(assembledPath);
+    throw new Error(`SHA-256 verification failed: expected ${expectedSha256}, got ${actualSha256}`);
+  }
+
+  const blobDest = store.blobPathFor(dedupId);
+  fs.mkdirSync(path.dirname(blobDest), { recursive: true });
+  fs.renameSync(assembledPath, blobDest);
+
+  const encryptedSizeBytes = fs.statSync(blobDest).size;
+  const thumbPath = store.thumbPathFor(dedupId);
+  const thumbSizeBytes = fs.existsSync(thumbPath) ? fs.statSync(thumbPath).size : 0;
+
+  // Clean up tmp/<uploadUuid>/
+  fs.rmSync(uploadTmpDir, { recursive: true, force: true });
+
+  const db = store.getDatabase();
+  const existing = db.items.find((i) => i.dedupId === dedupId);
+  const isVideo = headers.mimeType.startsWith('video/');
+
+  if (existing) {
+    existing.pcSynced = true;
+    existing.phoneSynced = true;
+    existing.blobSha256 = actualSha256;
+    existing.encryptedSizeBytes = encryptedSizeBytes;
+    if (thumbSizeBytes > 0) existing.thumbSizeBytes = thumbSizeBytes;
+    existing.integrityStatus = 'verified';
+    existing.lastVerifiedAt = Date.now();
+  } else {
+    db.items.push({
+      uuid: uploadUuid,
+      originalFilename: path.basename(headers.originalFilename) || `${dedupId.slice(0, 12)}.mxd`,
+      mimeType: headers.mimeType || 'application/octet-stream',
+      captureTimestamp: headers.captureTimestamp || Date.now(),
+      importedAt: Date.now(),
+      originalSizeBytes: headers.fileSize || Math.max(0, encryptedSizeBytes - 32),
+      encryptedSizeBytes,
+      thumbSizeBytes,
+      dedupId,
+      blobSha256: actualSha256,
+      isVideo,
+      durationMs: 0,
+      width: 0,
+      height: 0,
+      pcSynced: true,
+      hfSynced: false,
+      phoneSynced: true,
+      githubSynced: false,
+      favorite: false,
+      albums: [],
+      aiTags: [],
+      trashedAt: null,
+      purgeAt: null,
+      integrityStatus: 'verified',
+      lastVerifiedAt: Date.now(),
+    });
+  }
+
+  store.saveDatabase(db);
+  triggerBackgroundSync(store, dedupId);
+
+  return {
+    completed: true,
+    uploadedChunks: headers.totalChunks,
+    dedupId,
+    blobSha256: actualSha256,
+  };
 }
 
 const SAMPLE_ASSETS = [
   {
     relPath: 'src/assets/images/sample_studio_camera_1796275761833.jpg',
-    filename: 'Rangefinder_M3_Studio.jpg',
-    capturedAt: Date.UTC(2026, 11, 1, 11, 20, 0),
+    originalFilename: 'Rangefinder_M3_Studio.jpg',
+    captureTimestamp: Date.UTC(2026, 11, 1, 11, 20, 0),
     albums: ['Studio Gear'],
     favorite: true,
     fromPhone: false,
@@ -251,8 +356,8 @@ const SAMPLE_ASSETS = [
   },
   {
     relPath: 'src/assets/images/sample_alpine_dawn_1796275761802.jpg',
-    filename: 'Alpine_Ridge_Dawn.jpg',
-    capturedAt: Date.UTC(2026, 10, 18, 6, 42, 0),
+    originalFilename: 'Alpine_Ridge_Dawn.jpg',
+    captureTimestamp: Date.UTC(2026, 10, 18, 6, 42, 0),
     albums: ['Alpine Landscapes'],
     favorite: true,
     fromPhone: true,
@@ -262,8 +367,8 @@ const SAMPLE_ASSETS = [
   },
   {
     relPath: 'src/assets/images/sample_kyoto_lantern_1796275761679.jpg',
-    filename: 'Kyoto_Lantern_Alley.jpg',
-    capturedAt: Date.UTC(2026, 10, 4, 19, 15, 0),
+    originalFilename: 'Kyoto_Lantern_Alley.jpg',
+    captureTimestamp: Date.UTC(2026, 10, 4, 19, 15, 0),
     albums: ['Street & Travel'],
     favorite: true,
     fromPhone: true,
@@ -273,8 +378,8 @@ const SAMPLE_ASSETS = [
   },
   {
     relPath: 'src/assets/images/sample_coastal_cliffs_1796275762122.jpg',
-    filename: 'Basalt_Sea_Cliffs.jpg',
-    capturedAt: Date.UTC(2026, 9, 14, 15, 30, 0),
+    originalFilename: 'Basalt_Sea_Cliffs.jpg',
+    captureTimestamp: Date.UTC(2026, 9, 14, 15, 30, 0),
     albums: ['Alpine Landscapes', 'Street & Travel'],
     favorite: false,
     fromPhone: false,
@@ -295,12 +400,11 @@ export async function importSampleEncryptedMedia(store: VaultStore): Promise<{
     const absPath = path.resolve(process.cwd(), sample.relPath);
     if (!fs.existsSync(absPath)) continue;
 
-    const result = await ingestUploadedFile(store, {
-      tempFilePath: absPath,
-      filename: sample.filename,
+    const result = await ingestWebPlaintext(store, {
+      plaintextPath: absPath,
+      originalFilename: sample.originalFilename,
       mimeType: 'image/jpeg',
-      capturedAt: sample.capturedAt,
-      isPreEncrypted: false,
+      captureTimestamp: sample.captureTimestamp,
       albums: sample.albums,
       fromPhone: sample.fromPhone,
       favorite: sample.favorite,

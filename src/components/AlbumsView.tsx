@@ -1,6 +1,6 @@
 import { Folder, Image as ImageIcon } from 'lucide-react';
-import type { MediaItem } from '../types/vault';
 import { mediaThumbUrl } from '../api/vaultClient';
+import type { MediaItem } from '../types/vault';
 
 interface AlbumsViewProps {
   albums: string[];
@@ -42,7 +42,7 @@ export function AlbumsView({ albums, items, onOpenAlbum }: AlbumsViewProps) {
                 <div className="relative aspect-[16/10] bg-[#09090B] overflow-hidden">
                   {cover ? (
                     <img
-                      src={mediaThumbUrl(cover.id)}
+                      src={mediaThumbUrl(cover.dedupId)}
                       alt={album}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"

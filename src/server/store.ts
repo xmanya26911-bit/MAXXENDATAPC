@@ -9,50 +9,39 @@ import type {
   VaultHealth,
 } from '../types/vault';
 import {
-  KDF_ITERATIONS,
-  createKeyVerifier,
+  DEFAULT_SALT_HEX,
+  PBKDF2_ITERATIONS,
+  createKeyVerifierHex,
   deriveMasterKey,
-  generateSaltBase64,
-  verifyMasterKey,
+  generateSaltHex,
+  normalizeSaltHex,
+  verifyMasterKeyHex,
 } from './crypto';
 import {
   ensureVaultDirectories,
   getDiskSpace,
   getRuntimeVaultRoot,
   safeResolveInside,
+  sanitizeIdentifier,
 } from './paths';
 import { TRASH_RETENTION_MS, isExpiredTrashItem } from '../utils/vaultHelpers';
 
-export const SERVER_VERSION = '1.4.0-mxd1';
-
-export interface UploadSession {
-  sessionId: string;
-  filename: string;
-  mimeType: string;
-  sizeBytes: number;
-  capturedAt: number;
-  isPreEncrypted: boolean;
-  dedupId?: string;
-  albums: string[];
-  tempFilePath: string;
-  bytesWritten: number;
-  createdAt: number;
-}
+export const SERVER_VERSION = '2.0.0-mxd1';
 
 const DEFAULT_CONFIG: VaultConfig = {
   autoLockMinutes: 30,
-  hfBucket: {
-    bucketName: '',
-    endpoint: 'https://s3.huggingface.co',
-    accessKeyId: '',
-    secretAccessKey: '',
-  },
-  githubLedger: {
-    owner: '',
-    repo: '',
-    branch: 'main',
-    token: '',
-  },
+  pcToken: '',
+  hfEndpoint: 'https://s3.huggingface.co',
+  hfBucket: '',
+  hfPrefix: 'maxxendata',
+  hfRegion: 'us-east-1',
+  hfAccessKey: '',
+  hfSecretKey: '',
+  githubOwner: '',
+  githubRepo: '',
+  githubBranch: 'main',
+  githubManifestPath: 'manifest.enc',
+  githubPat: '',
 };
 
 export function writeJsonAtomic(filePath: string, data: unknown): void {
@@ -90,7 +79,6 @@ export class VaultStore {
   private masterKey: Buffer | null = null;
   private activeSessions = new Set<string>();
   private lastActivityAt: number = 0;
-  private uploadSessions = new Map<string, UploadSession>();
 
   constructor(customRootDir?: string) {
     if (customRootDir) {
@@ -110,10 +98,25 @@ export class VaultStore {
     this.vaultJsonPath = path.join(this.dbDir, 'vault.json');
     this.keyMetaPath = path.join(this.dbDir, 'keymeta.json');
 
-    this.cleanStaleTempFiles();
+    this.cleanStaleTempDirs();
   }
 
-  public cleanStaleTempFiles(): void {
+  public blobPathFor(dedupId: string): string {
+    const clean = sanitizeIdentifier(dedupId, 'dedupId');
+    return safeResolveInside(this.rootDir, path.join('blobs', `${clean}.mxd`));
+  }
+
+  public thumbPathFor(dedupId: string): string {
+    const clean = sanitizeIdentifier(dedupId, 'dedupId');
+    return safeResolveInside(this.rootDir, path.join('thumbs', `${clean}.thumb.mxd`));
+  }
+
+  public tmpDirForUpload(uploadUuid: string): string {
+    const clean = sanitizeIdentifier(uploadUuid, 'uploadUuid');
+    return safeResolveInside(this.rootDir, path.join('tmp', clean));
+  }
+
+  public cleanStaleTempDirs(): void {
     try {
       if (!fs.existsSync(this.tmpDir)) return;
       const now = Date.now();
@@ -121,8 +124,8 @@ export class VaultStore {
         const full = path.join(this.tmpDir, entry);
         try {
           const stat = fs.statSync(full);
-          if (now - stat.mtimeMs > 6 * 60 * 60 * 1000) {
-            fs.unlinkSync(full);
+          if (now - stat.mtimeMs > 12 * 60 * 60 * 1000) {
+            fs.rmSync(full, { recursive: true, force: true });
           }
         } catch {
           // ignore
@@ -154,9 +157,9 @@ export class VaultStore {
         vaultId: keyMeta?.vaultId ?? crypto.randomUUID(),
         version: 1,
         updatedAt: Date.now(),
-        albums: ['Favorites Archive', 'Field Trips', 'Studio Gear'],
+        albums: ['Alpine Landscapes', 'Street & Travel', 'Studio Gear'],
         items: [],
-        config: structuredClone(DEFAULT_CONFIG),
+        config: { ...DEFAULT_CONFIG, pcToken: crypto.randomBytes(16).toString('hex') },
       };
       writeJsonAtomic(this.vaultJsonPath, initial);
       return initial;
@@ -165,9 +168,8 @@ export class VaultStore {
     const raw = fs.readFileSync(this.vaultJsonPath, 'utf8');
     const parsed = JSON.parse(raw) as VaultDatabase;
     parsed.config = {
-      autoLockMinutes: parsed.config?.autoLockMinutes ?? DEFAULT_CONFIG.autoLockMinutes,
-      hfBucket: { ...DEFAULT_CONFIG.hfBucket, ...(parsed.config?.hfBucket ?? {}) },
-      githubLedger: { ...DEFAULT_CONFIG.githubLedger, ...(parsed.config?.githubLedger ?? {}) },
+      ...DEFAULT_CONFIG,
+      ...(parsed.config ?? {}),
     };
     parsed.albums = Array.isArray(parsed.albums) ? parsed.albums : [];
     parsed.items = Array.isArray(parsed.items) ? parsed.items : [];
@@ -202,19 +204,25 @@ export class VaultStore {
     return this.masterKey;
   }
 
-  public setupVault(passphrase: string, importedSaltBase64?: string): { sessionToken: string; keyMeta: KeyMeta } {
+  public setupVault(
+    passphrase: string,
+    saltHexInput?: string
+  ): { sessionToken: string; keyMeta: KeyMeta } {
     if (this.isInitialized()) {
       throw new Error('Vault is already initialized.');
     }
-    const saltBase64 = importedSaltBase64?.trim() || generateSaltBase64();
-    const masterKey = deriveMasterKey(passphrase, saltBase64, KDF_ITERATIONS);
+
+    const saltHex = saltHexInput?.trim()
+      ? normalizeSaltHex(saltHexInput)
+      : DEFAULT_SALT_HEX || generateSaltHex();
+
+    const masterKey = deriveMasterKey(passphrase, saltHex, PBKDF2_ITERATIONS);
     const keyMeta: KeyMeta = {
       vaultId: crypto.randomUUID(),
-      kdf: 'PBKDF2-SHA256',
-      kdfIterations: KDF_ITERATIONS,
-      saltBase64,
-      keyCheckHmac: createKeyVerifier(masterKey),
-      pairToken: crypto.randomBytes(24).toString('hex'),
+      kdf: 'pbkdf2',
+      pbkdf2Iterations: PBKDF2_ITERATIONS,
+      saltHex,
+      keyVerifierHex: createKeyVerifierHex(masterKey),
       createdAt: Date.now(),
     };
     writeJsonAtomic(this.keyMetaPath, keyMeta);
@@ -225,7 +233,10 @@ export class VaultStore {
       updatedAt: Date.now(),
       albums: ['Alpine Landscapes', 'Street & Travel', 'Studio Gear'],
       items: [],
-      config: structuredClone(DEFAULT_CONFIG),
+      config: {
+        ...DEFAULT_CONFIG,
+        pcToken: crypto.randomBytes(16).toString('hex'),
+      },
     };
     writeJsonAtomic(this.vaultJsonPath, db);
 
@@ -242,8 +253,8 @@ export class VaultStore {
     if (!meta) {
       throw new Error('Vault not initialized. Create a Master Passphrase first.');
     }
-    const candidate = deriveMasterKey(passphrase, meta.saltBase64, meta.kdfIterations);
-    if (!verifyMasterKey(candidate, meta.keyCheckHmac)) {
+    const candidate = deriveMasterKey(passphrase, meta.saltHex, meta.pbkdf2Iterations);
+    if (!verifyMasterKeyHex(candidate, meta.keyVerifierHex)) {
       candidate.fill(0);
       throw new Error('Incorrect Master Passphrase.');
     }
@@ -265,18 +276,24 @@ export class VaultStore {
     this.activeSessions.clear();
   }
 
-  public validateAuthToken(token: string | undefined | null): boolean {
-    if (!token) return false;
-    const meta = this.getKeyMeta();
-    if (meta && token === meta.pairToken && this.isUnlocked()) {
-      this.lastActivityAt = Date.now();
-      return true;
-    }
-    if (this.activeSessions.has(token) && this.isUnlocked()) {
+  public validateBrowserSession(token: string | undefined | null): boolean {
+    if (!token || !this.isUnlocked()) return false;
+    if (this.activeSessions.has(token)) {
       this.lastActivityAt = Date.now();
       return true;
     }
     return false;
+  }
+
+  public validateCompanionAuth(token: string | undefined | null): boolean {
+    const db = this.getDatabase();
+    const configuredPcToken = db.config.pcToken.trim();
+    if (!configuredPcToken) {
+      return true; // Optional pcToken not configured
+    }
+    if (!token) return false;
+    if (token === configuredPcToken) return true;
+    return this.validateBrowserSession(token);
   }
 
   public getHealth(): VaultHealth {
@@ -297,11 +314,12 @@ export class VaultStore {
       : null;
 
     return {
+      ok: true,
       vaultId: meta?.vaultId ?? db.vaultId,
       environment: this.environment,
-      vaultRootDir: this.rootDir,
-      freeDiskBytes: freeBytes,
-      totalDiskBytes: totalBytes,
+      vaultRoot: this.rootDir,
+      freeBytes,
+      totalBytes,
       serverVersion: SERVER_VERSION,
       initialized: meta !== null,
       unlocked,
@@ -316,17 +334,15 @@ export class VaultStore {
         pcSynced: activeItems.filter((i) => i.pcSynced).length,
         hfSynced: activeItems.filter((i) => i.hfSynced).length,
         githubSynced: activeItems.filter((i) => i.githubSynced).length,
-        corrupted: activeItems.filter((i) => i.integrityStatus === 'corrupted' || i.integrityStatus === 'missing').length,
+        corrupted: activeItems.filter(
+          (i) => i.integrityStatus === 'corrupted' || i.integrityStatus === 'missing'
+        ).length,
       },
       hfConfigured: Boolean(
-        db.config.hfBucket.bucketName &&
-          db.config.hfBucket.accessKeyId &&
-          db.config.hfBucket.secretAccessKey
+        db.config.hfBucket && db.config.hfAccessKey && db.config.hfSecretKey
       ),
       githubConfigured: Boolean(
-        db.config.githubLedger.owner &&
-          db.config.githubLedger.repo &&
-          db.config.githubLedger.token
+        db.config.githubOwner && db.config.githubRepo && db.config.githubPat
       ),
     };
   }
@@ -339,7 +355,7 @@ export class VaultStore {
 
     for (const item of db.items) {
       if (isExpiredTrashItem(item, now)) {
-        this.deleteItemFiles(item);
+        this.deleteItemFiles(item.dedupId);
         purged++;
       } else {
         keep.push(item);
@@ -353,24 +369,24 @@ export class VaultStore {
     return purged;
   }
 
-  public deleteItemFiles(item: MediaItem): void {
+  public deleteItemFiles(dedupId: string): void {
     try {
-      const blobFull = safeResolveInside(this.rootDir, item.blobPath);
+      const blobFull = this.blobPathFor(dedupId);
       if (fs.existsSync(blobFull)) fs.unlinkSync(blobFull);
     } catch {
       // ignore
     }
     try {
-      const thumbFull = safeResolveInside(this.rootDir, item.thumbPath);
+      const thumbFull = this.thumbPathFor(dedupId);
       if (fs.existsSync(thumbFull)) fs.unlinkSync(thumbFull);
     } catch {
       // ignore
     }
   }
 
-  public moveItemToTrash(id: string): MediaItem {
+  public moveItemToTrash(dedupId: string): MediaItem {
     const db = this.getDatabase();
-    const item = db.items.find((i) => i.id === id);
+    const item = db.items.find((i) => i.dedupId === dedupId);
     if (!item) throw new Error('Media item not found.');
     const now = Date.now();
     item.trashedAt = now;
@@ -379,9 +395,9 @@ export class VaultStore {
     return item;
   }
 
-  public restoreItemFromTrash(id: string): MediaItem {
+  public restoreItemFromTrash(dedupId: string): MediaItem {
     const db = this.getDatabase();
-    const item = db.items.find((i) => i.id === id);
+    const item = db.items.find((i) => i.dedupId === dedupId);
     if (!item) throw new Error('Media item not found.');
     item.trashedAt = null;
     item.purgeAt = null;
@@ -389,43 +405,12 @@ export class VaultStore {
     return item;
   }
 
-  public purgeItemPermanently(id: string): void {
+  public purgeItemPermanently(dedupId: string): void {
     const db = this.getDatabase();
-    const idx = db.items.findIndex((i) => i.id === id);
+    const idx = db.items.findIndex((i) => i.dedupId === dedupId);
     if (idx === -1) throw new Error('Media item not found.');
     const [removed] = db.items.splice(idx, 1);
-    this.deleteItemFiles(removed);
+    this.deleteItemFiles(removed.dedupId);
     this.saveDatabase(db);
-  }
-
-  public createUploadSession(params: Omit<UploadSession, 'sessionId' | 'tempFilePath' | 'bytesWritten' | 'createdAt'>): UploadSession {
-    const sessionId = crypto.randomUUID();
-    const tempFilePath = safeResolveInside(this.tmpDir, `${sessionId}.part`);
-    fs.writeFileSync(tempFilePath, Buffer.alloc(0));
-    const session: UploadSession = {
-      ...params,
-      sessionId,
-      tempFilePath,
-      bytesWritten: 0,
-      createdAt: Date.now(),
-    };
-    this.uploadSessions.set(sessionId, session);
-    return session;
-  }
-
-  public getUploadSession(sessionId: string): UploadSession | undefined {
-    return this.uploadSessions.get(sessionId);
-  }
-
-  public deleteUploadSession(sessionId: string): void {
-    const s = this.uploadSessions.get(sessionId);
-    if (s) {
-      try {
-        if (fs.existsSync(s.tempFilePath)) fs.unlinkSync(s.tempFilePath);
-      } catch {
-        // ignore
-      }
-      this.uploadSessions.delete(sessionId);
-    }
   }
 }

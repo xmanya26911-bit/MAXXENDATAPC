@@ -2,14 +2,14 @@ import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { Check, Copy, QrCode, Smartphone, X } from 'lucide-react';
 import { fetchSettings } from '../api/vaultClient';
-import type { AndroidPairingPayload } from '../types/vault';
+import type { VaultPairingPayload } from '../types/vault';
 
 interface PairAndroidModalProps {
   onClose: () => void;
 }
 
 export function PairAndroidModal({ onClose }: PairAndroidModalProps) {
-  const [payload, setPayload] = useState<AndroidPairingPayload | null>(null);
+  const [payload, setPayload] = useState<VaultPairingPayload | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -22,7 +22,7 @@ export function PairAndroidModal({ onClose }: PairAndroidModalProps) {
         setPayload(res.pairingPayload);
         const qrJson = JSON.stringify(res.pairingPayload);
         const url = await QRCode.toDataURL(qrJson, {
-          width: 260,
+          width: 280,
           margin: 2,
           color: {
             dark: '#09090B',
@@ -101,30 +101,38 @@ export function PairAndroidModal({ onClose }: PairAndroidModalProps) {
             <div className="flex-1 space-y-3 text-xs">
               <div className="flex items-center gap-2 text-zinc-200 font-medium">
                 <Smartphone className="w-4 h-4 text-blue-400" />
-                <span>Scan with Kotlin Android Companion</span>
+                <span>VaultPairingPayload (1:1 Android Spec)</span>
               </div>
               <p className="text-zinc-400 leading-relaxed">
-                Shares the server endpoint, PBKDF2-SHA256 salt (600,000 iterations), and Layer 3/4 bucket targets. Your Master Passphrase is never included in the QR code.
+                Pairs <span className="font-mono text-zinc-200">PcVaultClient.kt</span> with this server, PBKDF2-HMAC-SHA256 (<span className="font-mono">310,000</span> iterations), and your HF Bucket &amp; GitHub Ledger endpoints.
               </p>
 
               {payload && (
                 <div className="rounded-lg border border-[#27272A] bg-[#09090B] p-3 space-y-1.5 font-mono text-[11px]">
                   <div className="flex justify-between gap-2">
-                    <span className="text-zinc-500">serverUrl</span>
-                    <span className="text-zinc-200 truncate max-w-[180px]">{payload.serverUrl}</span>
+                    <span className="text-zinc-500">pcUrl</span>
+                    <span className="text-zinc-200 truncate max-w-[180px]">{payload.pcUrl}</span>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <span className="text-zinc-500">kdfIterations</span>
-                    <span className="text-zinc-200">{payload.kdfIterations}</span>
+                    <span className="text-zinc-500">kdf</span>
+                    <span className="text-zinc-200">{payload.kdf} ({payload.pbkdf2Iterations})</span>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <span className="text-zinc-500">kdfSalt</span>
-                    <span className="text-zinc-200 truncate max-w-[180px]">{payload.kdfSalt}</span>
+                    <span className="text-zinc-500">saltHex</span>
+                    <span className="text-zinc-200 truncate max-w-[180px]">{payload.saltHex}</span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-zinc-500">hfBucket</span>
                     <span className="text-zinc-200 truncate max-w-[180px]">
-                      {payload.hfBucketConfig.bucketName || 'Not set'}
+                      {payload.hfBucket || 'Not set'} ({payload.hfPrefix || 'root'})
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-zinc-500">githubRepo</span>
+                    <span className="text-zinc-200 truncate max-w-[180px]">
+                      {payload.githubOwner && payload.githubRepo
+                        ? `${payload.githubOwner}/${payload.githubRepo}`
+                        : 'Not set'}
                     </span>
                   </div>
                 </div>
@@ -134,7 +142,7 @@ export function PairAndroidModal({ onClose }: PairAndroidModalProps) {
 
           <div className="border-t border-[#27272A] pt-4 flex items-center justify-between gap-4 text-xs">
             <span className="text-zinc-400 font-mono truncate">
-              POST /api/check-dedup · PUT /api/upload/chunk
+              POST /api/check-dedup · POST /api/upload/chunk
             </span>
             <button
               type="button"
@@ -143,7 +151,7 @@ export function PairAndroidModal({ onClose }: PairAndroidModalProps) {
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-1.5 font-medium text-zinc-200 hover:bg-[#24242D] cursor-pointer shrink-0"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copied ? 'Copied JSON' : 'Copy Pairing JSON'}</span>
+              <span>{copied ? 'Copied JSON' : 'Copy VaultPairingPayload'}</span>
             </button>
           </div>
         </div>

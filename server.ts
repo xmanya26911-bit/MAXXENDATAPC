@@ -5,34 +5,40 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { generateMediaAiMetadata } from './src/server/ai';
 import { decryptMxdBuffer } from './src/server/crypto';
-import { importSampleEncryptedMedia, ingestUploadedFile } from './src/server/ingest';
-import { safeResolveInside } from './src/server/paths';
-import { runBitRotScrubber } from './src/server/scrubber';
-import { SERVER_VERSION, VaultStore } from './src/server/store';
 import {
-  pushEncryptedLedgerToGitHub,
+  handleAndroidChunkUpload,
+  importSampleEncryptedMedia,
+  ingestWebPlaintext,
+} from './src/server/ingest';
+import { sanitizeIdentifier } from './src/server/paths';
+import { runBitRotScrubber } from './src/server/scrubber';
+import { SERVER_VERSION, VaultStore, writeBufferAtomic } from './src/server/store';
+import {
   restoreBlobFromHF,
   restoreIndexFromGitHubLedger,
   restoreMissingFromHF,
   syncAllPendingToHF,
+  syncEncryptedLedgerWithGitHub,
 } from './src/server/sync';
-import type { AndroidPairingPayload, VaultConfig } from './src/types/vault';
+import type { VaultConfig, VaultPairingPayload } from './src/types/vault';
 
 const app = express();
 const store = new VaultStore();
 
-// Periodic 60-day trash cleanup and temp directory maintenance
+// Periodic 60-day trash cleanup and stale tmp directory maintenance
 setInterval(() => {
   try {
     store.purgeExpiredTrash();
-    store.cleanStaleTempFiles();
+    store.cleanStaleTempDirs();
   } catch {
-    // ignore background cleanup errors
+    // ignore
   }
 }, 15 * 60 * 1000);
 
-// Raw binary chunk parser for resumable Android & PC chunked uploads
-app.use('/api/upload/chunk', express.raw({ type: 'application/octet-stream', limit: '64mb' }));
+// Raw binary parsers for Android PcVaultClient.kt chunks/thumbs and PC web uploads
+app.use('/api/upload/chunk', express.raw({ type: 'application/octet-stream', limit: '32mb' }));
+app.use('/api/upload/thumb', express.raw({ type: 'application/octet-stream', limit: '16mb' }));
+app.use('/api/web-upload', express.raw({ type: 'application/octet-stream', limit: '250mb' }));
 app.use(express.json({ limit: '25mb' }));
 
 function extractToken(req: Request): string | undefined {
@@ -47,7 +53,7 @@ function extractToken(req: Request): string | undefined {
   return undefined;
 }
 
-function requireUnlocked(req: Request, res: Response, next: NextFunction): void {
+function requireBrowserUnlocked(req: Request, res: Response, next: NextFunction): void {
   if (!store.isInitialized()) {
     res.status(401).json({ error: 'Vault not initialized.' });
     return;
@@ -57,31 +63,193 @@ function requireUnlocked(req: Request, res: Response, next: NextFunction): void 
     return;
   }
   const token = extractToken(req);
-  if (!store.validateAuthToken(token)) {
+  if (!store.validateBrowserSession(token)) {
     res.status(401).json({ error: 'Invalid or expired vault session token.' });
     return;
   }
   next();
 }
 
-// 1. Health & Auth Endpoints
+function requireCompanionAuth(req: Request, res: Response, next: NextFunction): void {
+  const token = extractToken(req);
+  if (!store.validateCompanionAuth(token)) {
+    res.status(401).json({ error: 'Invalid or missing Bearer pcToken.' });
+    return;
+  }
+  next();
+}
+
+// =========================================================================
+// 1. Android Companion REST API (Matches PcVaultClient.kt 1:1)
+// =========================================================================
+
 app.get('/api/health', (_req: Request, res: Response) => {
   const health = store.getHealth();
   res.json({
-    ...health,
-    status: 'ok',
-    version: SERVER_VERSION,
+    ok: true,
+    vaultRoot: health.vaultRoot,
+    freeBytes: health.freeBytes,
   });
 });
 
+app.post('/api/check-dedup', requireCompanionAuth, (req: Request, res: Response) => {
+  const { dedupIds } = req.body ?? {};
+  if (!Array.isArray(dedupIds)) {
+    res.status(400).json({ error: 'dedupIds array is required.' });
+    return;
+  }
+
+  const db = store.getDatabase();
+  const storedSet = new Set(db.items.filter((i) => i.pcSynced).map((i) => i.dedupId));
+  const existing: string[] = [];
+
+  for (const rawId of dedupIds) {
+    if (typeof rawId !== 'string') continue;
+    const clean = rawId.trim().toLowerCase();
+    if (storedSet.has(clean) || fs.existsSync(store.blobPathFor(clean))) {
+      existing.push(clean);
+    }
+  }
+
+  res.json({ existing });
+});
+
+app.get('/api/upload/status', requireCompanionAuth, (req: Request, res: Response) => {
+  try {
+    const dedupId = String(req.query.dedupId ?? '').trim().toLowerCase();
+    const uuid = String(req.query.uuid ?? '').trim();
+
+    if (dedupId && fs.existsSync(store.blobPathFor(sanitizeIdentifier(dedupId, 'dedupId')))) {
+      res.json({ uploadedChunks: 0, completed: true });
+      return;
+    }
+
+    let uploadedChunks = 0;
+    if (uuid) {
+      const tmpDir = store.tmpDirForUpload(uuid);
+      if (fs.existsSync(tmpDir)) {
+        uploadedChunks = fs
+          .readdirSync(tmpDir)
+          .filter((name) => /^chunk_\d+\.part$/.test(name)).length;
+      }
+    }
+
+    res.json({ uploadedChunks, completed: false });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Status check failed.' });
+  }
+});
+
+app.post('/api/upload/chunk', requireCompanionAuth, async (req: Request, res: Response) => {
+  try {
+    if (!Buffer.isBuffer(req.body)) {
+      res.status(400).json({ error: 'Expected raw application/octet-stream chunk body.' });
+      return;
+    }
+
+    const uploadUuid = String(req.headers['x-upload-uuid'] ?? '');
+    const dedupId = String(req.headers['x-dedup-id'] ?? '');
+    const blobSha256 = String(req.headers['x-blob-sha256'] ?? '');
+    const chunkIndex = Number(req.headers['x-chunk-index'] ?? 0);
+    const totalChunks = Number(req.headers['x-total-chunks'] ?? 1);
+    const chunkOffset = Number(req.headers['x-chunk-offset'] ?? 0);
+    const fileSize = Number(req.headers['x-file-size'] ?? 0);
+    const originalFilename = decodeURIComponent(
+      String(req.headers['x-original-filename'] ?? `${dedupId}.mxd`)
+    );
+    const mimeType = String(req.headers['x-mime-type'] ?? 'application/octet-stream');
+    const captureTimestamp = Number(req.headers['x-capture-timestamp'] ?? Date.now());
+
+    const result = await handleAndroidChunkUpload(
+      store,
+      {
+        uploadUuid,
+        dedupId,
+        blobSha256,
+        chunkIndex,
+        totalChunks,
+        chunkOffset,
+        fileSize,
+        originalFilename,
+        mimeType,
+        captureTimestamp,
+      },
+      req.body
+    );
+
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Chunk upload failed.',
+    });
+  }
+});
+
+app.post('/api/upload/thumb', requireCompanionAuth, (req: Request, res: Response) => {
+  try {
+    if (!Buffer.isBuffer(req.body)) {
+      res.status(400).json({ error: 'Expected raw application/octet-stream thumbnail body.' });
+      return;
+    }
+
+    const dedupId = sanitizeIdentifier(String(req.headers['x-dedup-id'] ?? ''), 'X-Dedup-Id').toLowerCase();
+    const thumbFullPath = store.thumbPathFor(dedupId);
+    writeBufferAtomic(thumbFullPath, req.body);
+
+    const db = store.getDatabase();
+    const match = db.items.find((i) => i.dedupId === dedupId);
+    if (match) {
+      match.thumbSizeBytes = req.body.length;
+      store.saveDatabase(db);
+    }
+
+    res.json({ ok: true, dedupId, thumbSizeBytes: req.body.length });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Thumbnail upload failed.' });
+  }
+});
+
+app.get('/api/blobs/:dedupId', requireCompanionAuth, (req: Request, res: Response) => {
+  try {
+    const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
+    const blobFull = store.blobPathFor(dedupId);
+    if (!fs.existsSync(blobFull)) {
+      res.status(404).json({ error: 'Blob not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    fs.createReadStream(blobFull).pipe(res);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid blob request.' });
+  }
+});
+
+app.get('/api/thumbs/:dedupId', requireCompanionAuth, (req: Request, res: Response) => {
+  try {
+    const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
+    const thumbFull = store.thumbPathFor(dedupId);
+    if (!fs.existsSync(thumbFull)) {
+      res.status(404).json({ error: 'Thumbnail not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    fs.createReadStream(thumbFull).pipe(res);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid thumb request.' });
+  }
+});
+
+// =========================================================================
+// 2. Auth, Web Gallery & Settings Endpoints
+// =========================================================================
+
 app.get('/api/auth/status', (_req: Request, res: Response) => {
-  const health = store.getHealth();
-  res.json(health);
+  res.json(store.getHealth());
 });
 
 app.post('/api/auth/setup', async (req: Request, res: Response) => {
   try {
-    const { passphrase, confirmPassphrase, importedSaltBase64, includeSamples } = req.body ?? {};
+    const { passphrase, confirmPassphrase, saltHex, includeSamples } = req.body ?? {};
     if (typeof passphrase !== 'string' || passphrase.length < 4) {
       res.status(400).json({ error: 'Master Passphrase must be at least 4 characters.' });
       return;
@@ -93,7 +261,7 @@ app.post('/api/auth/setup', async (req: Request, res: Response) => {
 
     const { sessionToken } = store.setupVault(
       passphrase,
-      typeof importedSaltBase64 === 'string' ? importedSaltBase64 : undefined
+      typeof saltHex === 'string' ? saltHex : undefined
     );
 
     if (includeSamples) {
@@ -131,59 +299,61 @@ app.post('/api/auth/unlock', (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/auth/lock', requireUnlocked, (_req: Request, res: Response) => {
+app.post('/api/auth/lock', requireBrowserUnlocked, (_req: Request, res: Response) => {
   store.lock();
   res.json({ locked: true, health: store.getHealth() });
 });
 
-// 2. Settings & Android QR Pairing
-app.get('/api/settings', requireUnlocked, (req: Request, res: Response) => {
+app.get('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) => {
   const db = store.getDatabase();
   const meta = store.getKeyMeta()!;
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
   const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || 'localhost:4800';
-  const serverUrl = process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
-    ? process.env.APP_URL
-    : `${proto}://${host}`;
+  const pcUrl =
+    process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
+      ? process.env.APP_URL
+      : `${proto}://${host}`;
 
-  const pairingPayload: AndroidPairingPayload = {
-    serverUrl,
-    vaultId: meta.vaultId,
-    kdfSalt: meta.saltBase64,
-    kdfIterations: meta.kdfIterations,
-    pairToken: meta.pairToken,
-    hfBucketConfig: {
-      bucketName: db.config.hfBucket.bucketName,
-      endpoint: db.config.hfBucket.endpoint,
-      accessKeyId: db.config.hfBucket.accessKeyId,
-      secretAccessKey: db.config.hfBucket.secretAccessKey ? '••••••••' : '',
-    },
-    githubLedgerConfig: {
-      owner: db.config.githubLedger.owner,
-      repo: db.config.githubLedger.repo,
-      branch: db.config.githubLedger.branch,
-    },
+  const pairingPayload: VaultPairingPayload = {
+    pcUrl,
+    pcToken: db.config.pcToken,
+    saltHex: meta.saltHex,
+    kdf: 'pbkdf2',
+    pbkdf2Iterations: meta.pbkdf2Iterations,
+    hfEndpoint: db.config.hfEndpoint,
+    hfBucket: db.config.hfBucket,
+    hfPrefix: db.config.hfPrefix,
+    hfRegion: db.config.hfRegion,
+    hfAccessKey: db.config.hfAccessKey,
+    hfSecretKey: db.config.hfSecretKey,
+    githubOwner: db.config.githubOwner,
+    githubRepo: db.config.githubRepo,
+    githubBranch: db.config.githubBranch,
+    githubManifestPath: db.config.githubManifestPath,
+    githubPat: db.config.githubPat,
   };
 
   res.json({
     config: {
       autoLockMinutes: db.config.autoLockMinutes,
-      hfBucket: {
-        ...db.config.hfBucket,
-        hasSecretAccessKey: Boolean(db.config.hfBucket.secretAccessKey),
-        secretAccessKey: '',
-      },
-      githubLedger: {
-        ...db.config.githubLedger,
-        hasToken: Boolean(db.config.githubLedger.token),
-        token: '',
-      },
+      pcToken: db.config.pcToken,
+      hfEndpoint: db.config.hfEndpoint,
+      hfBucket: db.config.hfBucket,
+      hfPrefix: db.config.hfPrefix,
+      hfRegion: db.config.hfRegion,
+      hfAccessKey: db.config.hfAccessKey,
+      hasHfSecretKey: Boolean(db.config.hfSecretKey),
+      githubOwner: db.config.githubOwner,
+      githubRepo: db.config.githubRepo,
+      githubBranch: db.config.githubBranch,
+      githubManifestPath: db.config.githubManifestPath,
+      hasGithubPat: Boolean(db.config.githubPat),
     },
     pairingPayload,
   });
 });
 
-app.put('/api/settings', requireUnlocked, (req: Request, res: Response) => {
+app.put('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) => {
   try {
     const body = req.body as Partial<VaultConfig>;
     const db = store.getDatabase();
@@ -191,25 +361,28 @@ app.put('/api/settings', requireUnlocked, (req: Request, res: Response) => {
     if (typeof body.autoLockMinutes === 'number' && Number.isFinite(body.autoLockMinutes)) {
       db.config.autoLockMinutes = Math.min(240, Math.max(1, Math.round(body.autoLockMinutes)));
     }
-
-    if (body.hfBucket) {
-      db.config.hfBucket.bucketName = String(body.hfBucket.bucketName ?? '').trim();
-      db.config.hfBucket.endpoint =
-        String(body.hfBucket.endpoint ?? 'https://s3.huggingface.co').trim() ||
-        'https://s3.huggingface.co';
-      db.config.hfBucket.accessKeyId = String(body.hfBucket.accessKeyId ?? '').trim();
-      if (body.hfBucket.secretAccessKey && body.hfBucket.secretAccessKey.trim()) {
-        db.config.hfBucket.secretAccessKey = body.hfBucket.secretAccessKey.trim();
-      }
+    if (typeof body.pcToken === 'string') {
+      db.config.pcToken = body.pcToken.trim();
+    }
+    if (typeof body.hfEndpoint === 'string') {
+      db.config.hfEndpoint = body.hfEndpoint.trim() || 'https://s3.huggingface.co';
+    }
+    if (typeof body.hfBucket === 'string') db.config.hfBucket = body.hfBucket.trim();
+    if (typeof body.hfPrefix === 'string') db.config.hfPrefix = body.hfPrefix.trim();
+    if (typeof body.hfRegion === 'string') db.config.hfRegion = body.hfRegion.trim() || 'us-east-1';
+    if (typeof body.hfAccessKey === 'string') db.config.hfAccessKey = body.hfAccessKey.trim();
+    if (typeof body.hfSecretKey === 'string' && body.hfSecretKey.trim()) {
+      db.config.hfSecretKey = body.hfSecretKey.trim();
     }
 
-    if (body.githubLedger) {
-      db.config.githubLedger.owner = String(body.githubLedger.owner ?? '').trim();
-      db.config.githubLedger.repo = String(body.githubLedger.repo ?? '').trim();
-      db.config.githubLedger.branch = String(body.githubLedger.branch ?? 'main').trim() || 'main';
-      if (body.githubLedger.token && body.githubLedger.token.trim()) {
-        db.config.githubLedger.token = body.githubLedger.token.trim();
-      }
+    if (typeof body.githubOwner === 'string') db.config.githubOwner = body.githubOwner.trim();
+    if (typeof body.githubRepo === 'string') db.config.githubRepo = body.githubRepo.trim();
+    if (typeof body.githubBranch === 'string') db.config.githubBranch = body.githubBranch.trim() || 'main';
+    if (typeof body.githubManifestPath === 'string') {
+      db.config.githubManifestPath = body.githubManifestPath.trim() || 'manifest.enc';
+    }
+    if (typeof body.githubPat === 'string' && body.githubPat.trim()) {
+      db.config.githubPat = body.githubPat.trim();
     }
 
     store.saveDatabase(db);
@@ -219,164 +392,45 @@ app.put('/api/settings', requireUnlocked, (req: Request, res: Response) => {
   }
 });
 
-// 3. Layer 1 & 2 Companion Sync & Resumable Uploads
-app.post('/api/check-dedup', requireUnlocked, (req: Request, res: Response) => {
-  const { dedupIds } = req.body ?? {};
-  if (!Array.isArray(dedupIds)) {
-    res.status(400).json({ error: 'dedupIds array is required.' });
-    return;
-  }
-
+app.get('/api/timeline', requireBrowserUnlocked, (_req: Request, res: Response) => {
+  store.purgeExpiredTrash();
   const db = store.getDatabase();
-  const byDedup = new Map(db.items.map((item) => [item.dedupId, item]));
-  const existing: Record<
-    string,
-    { id: string; pcSynced: boolean; hfSynced: boolean; githubSynced: boolean }
-  > = {};
-
-  for (const rawId of dedupIds) {
-    if (typeof rawId !== 'string') continue;
-    const match = byDedup.get(rawId);
-    if (match) {
-      existing[rawId] = {
-        id: match.id,
-        pcSynced: match.pcSynced,
-        hfSynced: match.hfSynced,
-        githubSynced: match.githubSynced,
-      };
-    }
-  }
-
-  res.json({ existing });
+  res.json({
+    items: db.items,
+    albums: db.albums,
+    health: store.getHealth(),
+  });
 });
 
-app.post('/api/upload/init', requireUnlocked, (req: Request, res: Response) => {
+app.post('/api/web-upload', requireBrowserUnlocked, async (req: Request, res: Response) => {
   try {
-    const {
-      filename,
+    if (!Buffer.isBuffer(req.body)) {
+      res.status(400).json({ error: 'Expected raw application/octet-stream file body.' });
+      return;
+    }
+
+    const originalFilename = decodeURIComponent(
+      String(req.headers['x-original-filename'] ?? 'upload.bin')
+    );
+    const mimeType = String(req.headers['x-mime-type'] ?? 'application/octet-stream');
+    const captureTimestamp = Number(req.headers['x-capture-timestamp'] ?? Date.now());
+    const albumsHeader = String(req.headers['x-albums'] ?? '');
+    const albums = albumsHeader
+      ? albumsHeader.split(',').map((a) => decodeURIComponent(a.trim())).filter(Boolean)
+      : [];
+
+    const result = await ingestWebPlaintext(store, {
+      plaintextBuffer: req.body,
+      originalFilename,
       mimeType,
-      sizeBytes,
-      capturedAt,
-      isPreEncrypted,
-      dedupId,
+      captureTimestamp,
       albums,
-    } = req.body ?? {};
-
-    if (typeof filename !== 'string' || !filename.trim()) {
-      res.status(400).json({ error: 'filename is required.' });
-      return;
-    }
-
-    // Early dedup rejection if dedupId is supplied
-    if (typeof dedupId === 'string' && dedupId.trim()) {
-      const db = store.getDatabase();
-      const dup = db.items.find((i) => i.dedupId === dedupId.trim());
-      if (dup) {
-        res.status(409).json({
-          duplicate: true,
-          existing: {
-            id: dup.id,
-            pcSynced: dup.pcSynced,
-            hfSynced: dup.hfSynced,
-            githubSynced: dup.githubSynced,
-          },
-        });
-        return;
-      }
-    }
-
-    const session = store.createUploadSession({
-      filename: filename.trim(),
-      mimeType: typeof mimeType === 'string' && mimeType ? mimeType : 'application/octet-stream',
-      sizeBytes: Number(sizeBytes) || 0,
-      capturedAt: Number(capturedAt) || Date.now(),
-      isPreEncrypted: Boolean(isPreEncrypted),
-      dedupId: typeof dedupId === 'string' ? dedupId.trim() : undefined,
-      albums: Array.isArray(albums) ? albums.map(String) : [],
     });
-
-    res.status(201).json({ sessionId: session.sessionId });
-  } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Init upload failed.' });
-  }
-});
-
-app.put('/api/upload/chunk', requireUnlocked, (req: Request, res: Response) => {
-  try {
-    const sessionId =
-      (typeof req.query.sessionId === 'string' && req.query.sessionId) ||
-      (req.headers['x-upload-session-id'] as string);
-    if (!sessionId) {
-      res.status(400).json({ error: 'sessionId is required.' });
-      return;
-    }
-
-    const session = store.getUploadSession(sessionId);
-    if (!session) {
-      res.status(404).json({ error: 'Upload session not found.' });
-      return;
-    }
-
-    let chunkBuf: Buffer;
-    if (Buffer.isBuffer(req.body)) {
-      chunkBuf = req.body;
-    } else if (req.body && typeof req.body.chunkBase64 === 'string') {
-      chunkBuf = Buffer.from(req.body.chunkBase64, 'base64');
-    } else {
-      res.status(400).json({ error: 'Binary chunk or chunkBase64 body is required.' });
-      return;
-    }
-
-    const offsetParam = req.query.offset ?? req.headers['x-chunk-offset'];
-    const offset =
-      offsetParam !== undefined ? Math.max(0, Number(offsetParam)) : session.bytesWritten;
-
-    const fd = fs.openSync(session.tempFilePath, 'r+');
-    try {
-      fs.writeSync(fd, chunkBuf, 0, chunkBuf.length, offset);
-    } finally {
-      fs.closeSync(fd);
-    }
-    session.bytesWritten = Math.max(session.bytesWritten, offset + chunkBuf.length);
-
-    res.json({ sessionId, bytesWritten: session.bytesWritten });
-  } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Chunk upload failed.' });
-  }
-});
-
-app.post('/api/upload/complete', requireUnlocked, async (req: Request, res: Response) => {
-  const { sessionId, thumbBase64, fromPhone, albums } = req.body ?? {};
-  if (typeof sessionId !== 'string' || !sessionId) {
-    res.status(400).json({ error: 'sessionId is required.' });
-    return;
-  }
-
-  const session = store.getUploadSession(sessionId);
-  if (!session) {
-    res.status(404).json({ error: 'Upload session not found.' });
-    return;
-  }
-
-  try {
-    const result = await ingestUploadedFile(store, {
-      tempFilePath: session.tempFilePath,
-      filename: session.filename,
-      mimeType: session.mimeType,
-      capturedAt: session.capturedAt,
-      isPreEncrypted: session.isPreEncrypted,
-      providedDedupId: session.dedupId,
-      providedThumbBase64: typeof thumbBase64 === 'string' ? thumbBase64 : undefined,
-      albums: Array.isArray(albums) ? albums.map(String) : session.albums,
-      fromPhone: Boolean(fromPhone || session.isPreEncrypted),
-    });
-
-    store.deleteUploadSession(sessionId);
 
     if ('duplicate' in result) {
       res.status(409).json({
         duplicate: true,
-        message: `Duplicate file skipped (${result.existing.filename} already vaulted).`,
+        message: `Duplicate file skipped (${result.existing.originalFilename} already vaulted).`,
         existing: result.existing,
       });
       return;
@@ -387,36 +441,25 @@ app.post('/api/upload/complete', requireUnlocked, async (req: Request, res: Resp
       health: store.getHealth(),
     });
   } catch (err) {
-    store.deleteUploadSession(sessionId);
     res.status(400).json({
-      error: err instanceof Error ? err.message : 'Failed to finalize encrypted upload.',
+      error: err instanceof Error ? err.message : 'Web upload encryption failed.',
     });
   }
 });
 
-// 4. Timeline, Media Streaming (Range Requests) & Thumbnails
-app.get('/api/timeline', requireUnlocked, (_req: Request, res: Response) => {
-  store.purgeExpiredTrash();
-  const db = store.getDatabase();
-  res.json({
-    items: db.items,
-    albums: db.albums,
-    health: store.getHealth(),
-  });
-});
-
-app.get('/api/media/:id/thumb', requireUnlocked, (req: Request, res: Response) => {
+app.get('/api/media/:dedupId/thumb', requireBrowserUnlocked, (req: Request, res: Response) => {
   try {
     const masterKey = store.getMasterKey();
+    const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
     const db = store.getDatabase();
-    const item = db.items.find((i) => i.id === req.params.id);
+    const item = db.items.find((i) => i.dedupId === dedupId);
     if (!item) {
       res.status(404).json({ error: 'Media item not found.' });
       return;
     }
 
-    const thumbFull = safeResolveInside(store.rootDir, item.thumbPath);
-    const blobFull = safeResolveInside(store.rootDir, item.blobPath);
+    const thumbFull = store.thumbPathFor(dedupId);
+    const blobFull = store.blobPathFor(dedupId);
     const targetPath = fs.existsSync(thumbFull) ? thumbFull : blobFull;
 
     if (!fs.existsSync(targetPath)) {
@@ -425,14 +468,14 @@ app.get('/api/media/:id/thumb', requireUnlocked, (req: Request, res: Response) =
     }
 
     const encrypted = fs.readFileSync(targetPath);
-    const { plaintext } = decryptMxdBuffer(encrypted, masterKey);
+    const plaintext = decryptMxdBuffer(encrypted, masterKey);
 
     const isSvg =
-      item.mediaKind === 'video' &&
+      item.isVideo &&
       targetPath === thumbFull &&
       plaintext.subarray(0, 5).toString('utf8').includes('<svg');
 
-    res.setHeader('Content-Type', isSvg ? 'image/svg+xml' : item.mediaKind === 'video' ? 'image/jpeg' : item.mimeType);
+    res.setHeader('Content-Type', isSvg ? 'image/svg+xml' : item.isVideo ? 'image/jpeg' : item.mimeType);
     res.setHeader('Cache-Control', 'private, max-age=300');
     res.send(plaintext);
   } catch (err) {
@@ -442,31 +485,32 @@ app.get('/api/media/:id/thumb', requireUnlocked, (req: Request, res: Response) =
   }
 });
 
-app.get('/api/media/:id/stream', requireUnlocked, (req: Request, res: Response) => {
+app.get('/api/media/:dedupId/stream', requireBrowserUnlocked, (req: Request, res: Response) => {
   try {
     const masterKey = store.getMasterKey();
+    const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
     const db = store.getDatabase();
-    const item = db.items.find((i) => i.id === req.params.id);
+    const item = db.items.find((i) => i.dedupId === dedupId);
     if (!item) {
       res.status(404).json({ error: 'Media item not found.' });
       return;
     }
 
-    const blobFull = safeResolveInside(store.rootDir, item.blobPath);
+    const blobFull = store.blobPathFor(dedupId);
     if (!fs.existsSync(blobFull)) {
       res.status(404).json({ error: 'Encrypted blob missing on disk.' });
       return;
     }
 
     const encrypted = fs.readFileSync(blobFull);
-    const { plaintext } = decryptMxdBuffer(encrypted, masterKey);
+    const plaintext = decryptMxdBuffer(encrypted, masterKey);
     const totalLength = plaintext.length;
 
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', item.mimeType || 'application/octet-stream');
     res.setHeader('Cache-Control', 'no-store');
     if (req.query.download === '1') {
-      const safeName = item.filename.replace(/["\r\n]/g, '_');
+      const safeName = item.originalFilename.replace(/["\r\n]/g, '_');
       res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
     }
 
@@ -502,47 +546,38 @@ app.get('/api/media/:id/stream', requireUnlocked, (req: Request, res: Response) 
   }
 });
 
-// 5. Media Mutations, Albums, Trash & AI Tagging
-app.patch('/api/media/:id', requireUnlocked, (req: Request, res: Response) => {
+app.patch('/api/media/:dedupId', requireBrowserUnlocked, (req: Request, res: Response) => {
   try {
+    const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
     const db = store.getDatabase();
-    const item = db.items.find((i) => i.id === req.params.id);
+    const item = db.items.find((i) => i.dedupId === dedupId);
     if (!item) {
       res.status(404).json({ error: 'Media item not found.' });
       return;
     }
 
-    const { favorite, albums, action, filename, aiTags } = req.body ?? {};
+    const { favorite, albums, action, originalFilename } = req.body ?? {};
 
     if (action === 'trash') {
-      const updated = store.moveItemToTrash(item.id);
+      const updated = store.moveItemToTrash(dedupId);
       res.json({ item: updated, health: store.getHealth() });
       return;
     }
     if (action === 'restore') {
-      const updated = store.restoreItemFromTrash(item.id);
+      const updated = store.restoreItemFromTrash(dedupId);
       res.json({ item: updated, health: store.getHealth() });
       return;
     }
 
-    if (typeof favorite === 'boolean') {
-      item.favorite = favorite;
-    }
+    if (typeof favorite === 'boolean') item.favorite = favorite;
     if (Array.isArray(albums)) {
-      item.albums = Array.from(
-        new Set(albums.map((a) => String(a).trim()).filter(Boolean))
-      );
+      item.albums = Array.from(new Set(albums.map((a) => String(a).trim()).filter(Boolean)));
       for (const a of item.albums) {
         if (!db.albums.includes(a)) db.albums.push(a);
       }
     }
-    if (Array.isArray(aiTags)) {
-      item.aiTags = Array.from(
-        new Set(aiTags.map((t) => String(t).trim().toLowerCase()).filter(Boolean))
-      );
-    }
-    if (typeof filename === 'string' && filename.trim()) {
-      item.filename = path.basename(filename.trim());
+    if (typeof originalFilename === 'string' && originalFilename.trim()) {
+      item.originalFilename = path.basename(originalFilename.trim());
     }
 
     store.saveDatabase(db);
@@ -552,45 +587,44 @@ app.patch('/api/media/:id', requireUnlocked, (req: Request, res: Response) => {
   }
 });
 
-app.delete('/api/media/:id', requireUnlocked, (req: Request, res: Response) => {
+app.delete('/api/media/:dedupId', requireBrowserUnlocked, (req: Request, res: Response) => {
   try {
-    store.purgeItemPermanently(String(req.params.id));
+    const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
+    store.purgeItemPermanently(dedupId);
     res.json({ deleted: true, health: store.getHealth() });
   } catch (err) {
     res.status(404).json({ error: err instanceof Error ? err.message : 'Purge failed.' });
   }
 });
 
-app.post('/api/media/:id/ai-tag', requireUnlocked, async (req: Request, res: Response) => {
+app.post('/api/media/:dedupId/ai-tag', requireBrowserUnlocked, async (req: Request, res: Response) => {
   try {
     const masterKey = store.getMasterKey();
+    const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
     const db = store.getDatabase();
-    const item = db.items.find((i) => i.id === req.params.id);
+    const item = db.items.find((i) => i.dedupId === dedupId);
     if (!item) {
       res.status(404).json({ error: 'Media item not found.' });
       return;
     }
 
-    const targetPath = safeResolveInside(
-      store.rootDir,
-      item.mediaKind === 'photo' ? item.blobPath : item.thumbPath
-    );
+    const targetPath = !item.isVideo ? store.blobPathFor(dedupId) : store.thumbPathFor(dedupId);
     if (!fs.existsSync(targetPath)) {
       res.status(404).json({ error: 'Encrypted media file not found.' });
       return;
     }
 
     const encrypted = fs.readFileSync(targetPath);
-    const { plaintext } = decryptMxdBuffer(encrypted, masterKey);
+    const plaintext = decryptMxdBuffer(encrypted, masterKey);
 
     const metadata = await generateMediaAiMetadata(
       plaintext,
-      item.mediaKind === 'photo' ? item.mimeType : 'image/jpeg',
-      item.filename
+      !item.isVideo ? item.mimeType : 'image/jpeg',
+      item.originalFilename
     );
 
     const freshDb = store.getDatabase();
-    const target = freshDb.items.find((i) => i.id === item.id)!;
+    const target = freshDb.items.find((i) => i.dedupId === dedupId)!;
     target.aiCategory = metadata.category;
     target.aiCaption = metadata.caption;
     target.aiTags = Array.from(new Set([...target.aiTags, ...metadata.tags]));
@@ -604,8 +638,7 @@ app.post('/api/media/:id/ai-tag', requireUnlocked, async (req: Request, res: Res
   }
 });
 
-// 6. Bit-Rot Integrity Scrubber & Layer 3 / Layer 4 Sync & Recovery
-app.post('/api/scrubber/run', requireUnlocked, async (_req: Request, res: Response) => {
+app.post('/api/scrubber/run', requireBrowserUnlocked, async (_req: Request, res: Response) => {
   try {
     const report = await runBitRotScrubber(store);
     res.json({ report, health: store.getHealth() });
@@ -614,9 +647,10 @@ app.post('/api/scrubber/run', requireUnlocked, async (_req: Request, res: Respon
   }
 });
 
-app.post('/api/scrubber/repair/:id', requireUnlocked, async (req: Request, res: Response) => {
+app.post('/api/scrubber/repair/:dedupId', requireBrowserUnlocked, async (req: Request, res: Response) => {
   try {
-    const item = await restoreBlobFromHF(store, String(req.params.id));
+    const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
+    const item = await restoreBlobFromHF(store, dedupId);
     res.json({ item, health: store.getHealth() });
   } catch (err) {
     res.status(400).json({
@@ -625,7 +659,7 @@ app.post('/api/scrubber/repair/:id', requireUnlocked, async (req: Request, res: 
   }
 });
 
-app.post('/api/sync/hf', requireUnlocked, async (_req: Request, res: Response) => {
+app.post('/api/sync/hf', requireBrowserUnlocked, async (_req: Request, res: Response) => {
   try {
     const result = await syncAllPendingToHF(store);
     res.json({ ...result, health: store.getHealth() });
@@ -634,7 +668,7 @@ app.post('/api/sync/hf', requireUnlocked, async (_req: Request, res: Response) =
   }
 });
 
-app.post('/api/sync/hf/restore', requireUnlocked, async (_req: Request, res: Response) => {
+app.post('/api/sync/hf/restore', requireBrowserUnlocked, async (_req: Request, res: Response) => {
   try {
     const result = await restoreMissingFromHF(store);
     res.json({ ...result, health: store.getHealth() });
@@ -643,16 +677,16 @@ app.post('/api/sync/hf/restore', requireUnlocked, async (_req: Request, res: Res
   }
 });
 
-app.post('/api/sync/github', requireUnlocked, async (_req: Request, res: Response) => {
+app.post('/api/sync/github', requireBrowserUnlocked, async (_req: Request, res: Response) => {
   try {
-    const result = await pushEncryptedLedgerToGitHub(store);
+    const result = await syncEncryptedLedgerWithGitHub(store);
     res.json({ ...result, health: store.getHealth() });
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'GitHub ledger push failed.' });
+    res.status(400).json({ error: err instanceof Error ? err.message : 'GitHub ledger sync failed.' });
   }
 });
 
-app.post('/api/sync/github/restore', requireUnlocked, async (_req: Request, res: Response) => {
+app.post('/api/sync/github/restore', requireBrowserUnlocked, async (_req: Request, res: Response) => {
   try {
     const result = await restoreIndexFromGitHubLedger(store);
     res.json({ ...result, health: store.getHealth() });
@@ -661,7 +695,7 @@ app.post('/api/sync/github/restore', requireUnlocked, async (_req: Request, res:
   }
 });
 
-app.post('/api/samples/import', requireUnlocked, async (_req: Request, res: Response) => {
+app.post('/api/samples/import', requireBrowserUnlocked, async (_req: Request, res: Response) => {
   try {
     const result = await importSampleEncryptedMedia(store);
     res.json({ ...result, health: store.getHealth() });
@@ -690,12 +724,12 @@ async function startServer(): Promise<void> {
 
   app.listen(port, '0.0.0.0', () => {
     console.log(
-      `MAXXENDATA Vault (${SERVER_VERSION}) listening on http://0.0.0.0:${port} | Root: ${store.rootDir} (${store.environment})`
+      `MAXXENDATA PC Vault (${SERVER_VERSION}) listening on http://0.0.0.0:${port} | Root: ${store.rootDir} (${store.environment})`
     );
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start MAXXENDATA Vault server:', err);
+  console.error('Failed to start MAXXENDATA PC Vault server:', err);
   process.exit(1);
 });

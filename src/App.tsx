@@ -21,7 +21,7 @@ import {
   purgeMediaPermanently,
   setSessionToken,
   updateMediaItem,
-  uploadFileResumable,
+  uploadFileWeb,
 } from './api/vaultClient';
 import { AlbumsView } from './components/AlbumsView';
 import { GalleryTimeline } from './components/GalleryTimeline';
@@ -45,12 +45,10 @@ export default function App() {
   const [albums, setAlbums] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<ActiveTab>('timeline');
 
-  // Filter & Search state
   const [searchQuery, setSearchQuery] = useState('');
   const [filterKind, setFilterKind] = useState<MediaFilterKind>('all');
   const [selectedAlbum, setSelectedAlbum] = useState<string>('ALL');
 
-  // Modals & Interactive States
   const [lightboxItem, setLightboxItem] = useState<MediaItem | null>(null);
   const [showQrModal, setShowQrModal] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{ filename: string; pct: number } | null>(null);
@@ -58,7 +56,6 @@ export default function App() {
   const [importingSamples, setImportingSamples] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
-  // Local D:\ Folder Link via File System Access API
   const [linkedFolderName, setLinkedFolderName] = useState<string | null>(null);
   const [linkedFolderNotice, setLinkedFolderNotice] = useState<string | null>(null);
 
@@ -82,7 +79,7 @@ export default function App() {
       setAlbums(data.albums);
       setHealth(data.health);
       setLightboxItem((curr) =>
-        curr ? data.items.find((i) => i.id === curr.id) ?? null : null
+        curr ? data.items.find((i) => i.dedupId === curr.dedupId) ?? null : null
       );
     } catch {
       setSessionToken(null);
@@ -149,13 +146,11 @@ export default function App() {
       }
       if (err instanceof DOMException && err.name === 'SecurityError') {
         setLinkedFolderNotice(
-          'Browser File System Access is blocked inside embedded preview iframes. Open MAXXENDATA Vault in a standalone Chrome/Edge tab on Windows to link D:\\MAXXENDATA directly.'
+          'Browser File System Access is blocked inside embedded preview iframes. Open MAXXENDATA PC Vault in a standalone Chrome/Edge tab on Windows to link D:\\MAXXENDATA directly.'
         );
         return;
       }
-      setLinkedFolderNotice(
-        err instanceof Error ? err.message : 'Could not link local folder.'
-      );
+      setLinkedFolderNotice(err instanceof Error ? err.message : 'Could not link local folder.');
     }
   }
 
@@ -163,13 +158,12 @@ export default function App() {
     const fileArray = Array.from(files);
     if (fileArray.length === 0) return;
 
-    const targetAlbum =
-      selectedAlbum !== 'ALL' ? [selectedAlbum] : [];
+    const targetAlbum = selectedAlbum !== 'ALL' ? [selectedAlbum] : [];
 
     for (const file of fileArray) {
-      setUploadProgress({ filename: file.name, pct: 5 });
+      setUploadProgress({ filename: file.name, pct: 10 });
       try {
-        await uploadFileResumable(file, targetAlbum, (pct) => {
+        await uploadFileWeb(file, targetAlbum, (pct) => {
           setUploadProgress({ filename: file.name, pct });
         });
         showNotice('ok', `Encrypted & vaulted ${file.name}`);
@@ -185,9 +179,9 @@ export default function App() {
 
   async function handleToggleFavorite(item: MediaItem) {
     try {
-      const res = await updateMediaItem(item.id, { favorite: !item.favorite });
-      setItems((prev) => prev.map((i) => (i.id === item.id ? res.item : i)));
-      if (lightboxItem?.id === item.id) setLightboxItem(res.item);
+      const res = await updateMediaItem(item.dedupId, { favorite: !item.favorite });
+      setItems((prev) => prev.map((i) => (i.dedupId === item.dedupId ? res.item : i)));
+      if (lightboxItem?.dedupId === item.dedupId) setLightboxItem(res.item);
       setHealth(res.health);
     } catch (err) {
       showNotice('err', err instanceof Error ? err.message : 'Failed to update favorite.');
@@ -196,10 +190,10 @@ export default function App() {
 
   async function handleSaveAlbums(item: MediaItem, nextAlbums: string[]) {
     try {
-      const res = await updateMediaItem(item.id, { albums: nextAlbums });
-      setItems((prev) => prev.map((i) => (i.id === item.id ? res.item : i)));
+      const res = await updateMediaItem(item.dedupId, { albums: nextAlbums });
+      setItems((prev) => prev.map((i) => (i.dedupId === item.dedupId ? res.item : i)));
       if (res.albums) setAlbums(res.albums);
-      if (lightboxItem?.id === item.id) setLightboxItem(res.item);
+      if (lightboxItem?.dedupId === item.dedupId) setLightboxItem(res.item);
     } catch (err) {
       showNotice('err', err instanceof Error ? err.message : 'Failed to update albums.');
     }
@@ -207,10 +201,10 @@ export default function App() {
 
   async function handleMoveToTrash(item: MediaItem) {
     try {
-      const res = await updateMediaItem(item.id, { action: 'trash' });
-      setItems((prev) => prev.map((i) => (i.id === item.id ? res.item : i)));
+      const res = await updateMediaItem(item.dedupId, { action: 'trash' });
+      setItems((prev) => prev.map((i) => (i.dedupId === item.dedupId ? res.item : i)));
       setHealth(res.health);
-      showNotice('ok', `${item.filename} moved to 60-day Trash.`);
+      showNotice('ok', `${item.originalFilename} moved to 60-day Trash.`);
     } catch (err) {
       showNotice('err', err instanceof Error ? err.message : 'Failed to move item to Trash.');
     }
@@ -218,10 +212,10 @@ export default function App() {
 
   async function handleRestoreFromTrash(item: MediaItem) {
     try {
-      const res = await updateMediaItem(item.id, { action: 'restore' });
-      setItems((prev) => prev.map((i) => (i.id === item.id ? res.item : i)));
+      const res = await updateMediaItem(item.dedupId, { action: 'restore' });
+      setItems((prev) => prev.map((i) => (i.dedupId === item.dedupId ? res.item : i)));
       setHealth(res.health);
-      showNotice('ok', `Restored ${item.filename} to Timeline.`);
+      showNotice('ok', `Restored ${item.originalFilename} to Timeline.`);
     } catch (err) {
       showNotice('err', err instanceof Error ? err.message : 'Failed to restore item.');
     }
@@ -229,10 +223,10 @@ export default function App() {
 
   async function handlePurgePermanent(item: MediaItem) {
     try {
-      const res = await purgeMediaPermanently(item.id);
-      setItems((prev) => prev.filter((i) => i.id !== item.id));
+      const res = await purgeMediaPermanently(item.dedupId);
+      setItems((prev) => prev.filter((i) => i.dedupId !== item.dedupId));
       setHealth(res.health);
-      showNotice('ok', `Permanently purged ${item.filename}.`);
+      showNotice('ok', `Permanently purged ${item.originalFilename}.`);
     } catch (err) {
       showNotice('err', err instanceof Error ? err.message : 'Failed to purge item.');
     }
@@ -262,15 +256,12 @@ export default function App() {
     [items, searchQuery, filterKind, selectedAlbum]
   );
 
-  const trashedItems = useMemo(
-    () => filterMediaItems(items, { trashed: true }),
-    [items]
-  );
+  const trashedItems = useMemo(() => filterMediaItems(items, { trashed: true }), [items]);
 
   if (loadingAuth || !health) {
     return (
       <div className="min-h-screen bg-[#09090B] text-zinc-400 flex items-center justify-center text-sm">
-        Initializing MAXXENDATA Vault…
+        Initializing MAXXENDATA PC Vault…
       </div>
     );
   }
@@ -301,7 +292,6 @@ export default function App() {
         }
       }}
     >
-      {/* Hidden File Upload Input */}
       <input
         ref={fileInputRef}
         type="file"
@@ -316,26 +306,22 @@ export default function App() {
         }}
       />
 
-      {/* Cloud Preview Mode Notice */}
       {health.environment === 'cloud-sandbox' && (
         <div className="border-b border-amber-500/20 bg-amber-950/20 px-4 py-1.5 text-center text-xs text-amber-200">
           Cloud Preview Mode — Export &amp; run <span className="font-mono font-medium">start-windows.bat</span> on Windows for <span className="font-mono font-medium">D:\MAXXENDATA</span>
         </div>
       )}
 
-      {/* 3-Zone Top Bar */}
       <header className="sticky top-0 z-30 border-b border-[#27272A] bg-[#09090B]/95 backdrop-blur-md">
         <div className="max-w-[1440px] mx-auto px-6 py-3.5 flex items-center justify-between gap-8">
-          {/* Zone 1: Brand Wordmark */}
           <button
             type="button"
             onClick={() => setActiveTab('timeline')}
             className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            MAXXENDATA
+            MAXXENDATA PC Vault
           </button>
 
-          {/* Zone 2: Single-line Nav Links */}
           <nav aria-label="Vault navigation" className="hidden md:flex items-center gap-6 text-sm font-medium">
             {(
               [
@@ -361,7 +347,6 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Zone 3: 1 Primary CTA */}
           <div className="shrink-0">
             <button
               type="button"
@@ -374,7 +359,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Mobile Nav Strip */}
         <div className="md:hidden border-t border-[#27272A] px-4 py-2 flex items-center gap-4 overflow-x-auto text-xs font-medium">
           {(
             [
@@ -399,7 +383,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* Vault Health Bar & Workspace Utility Strip */}
       <div className="border-b border-[#27272A] bg-[#121216]/70">
         <div className="max-w-[1440px] mx-auto px-6 py-3 flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-4 text-xs">
@@ -408,7 +391,11 @@ export default function App() {
               <span className="inline-flex items-center gap-1.5 text-zinc-300">
                 <Smartphone className="w-3.5 h-3.5 text-zinc-400" />
                 <span>Phone</span>
-                {health.counts.phoneSynced > 0 ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Minus className="w-3.5 h-3.5 text-zinc-500" />}
+                {health.counts.phoneSynced > 0 ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Minus className="w-3.5 h-3.5 text-zinc-500" />
+                )}
                 <span className="text-zinc-400">{health.counts.phoneSynced}/{activeTotal}</span>
               </span>
               <span className="text-zinc-700" aria-hidden="true">|</span>
@@ -441,9 +428,9 @@ export default function App() {
                 <span className="text-zinc-400">{health.counts.githubSynced}/{activeTotal}</span>
               </span>
             </div>
-            {health.freeDiskBytes > 0 && (
+            {health.freeBytes > 0 && (
               <span className="hidden xl:inline text-zinc-500 font-mono tabular-nums">
-                Free: {formatBytes(health.freeDiskBytes)}
+                Free: {formatBytes(health.freeBytes)}
               </span>
             )}
           </div>
@@ -479,7 +466,6 @@ export default function App() {
         </div>
       </div>
 
-      {/* Main Content */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-8">
         {linkedFolderNotice && activeTab !== 'sync' && (
           <div className="mb-6 rounded-xl border border-amber-500/30 bg-amber-950/20 px-4 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-4">
@@ -513,7 +499,6 @@ export default function App() {
 
         {activeTab === 'timeline' && (
           <div className="space-y-6">
-            {/* Search & Filter Toolbar */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="inline-flex items-center p-1 rounded-lg border border-[#27272A] bg-[#121216]">
@@ -619,20 +604,18 @@ export default function App() {
         )}
       </main>
 
-      {/* Drag & Drop Overlay */}
       {isDragging && (
         <div className="fixed inset-0 z-50 bg-blue-950/50 backdrop-blur-sm border-2 border-dashed border-blue-400 flex items-center justify-center pointer-events-none">
           <div className="rounded-2xl bg-[#121216] border border-blue-500/40 px-8 py-6 text-center">
             <Upload className="w-8 h-8 text-blue-400 mx-auto mb-2" />
             <p className="text-base font-semibold text-white">Drop photos or videos to encrypt</p>
             <p className="text-xs text-zinc-400 mt-1">
-              Chunked AES-256-GCM encryption + HMAC deduplication
+              MXD1 AES-256-GCM encryption + HMAC-SHA256 deduplication
             </p>
           </div>
         </div>
       )}
 
-      {/* Toast Notification */}
       {toast && (
         <div
           role="status"
@@ -646,7 +629,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Lightbox Modal */}
       {lightboxItem && (
         <MediaLightbox
           item={lightboxItem}
@@ -654,7 +636,7 @@ export default function App() {
           environment={health.environment}
           onClose={() => setLightboxItem(null)}
           onUpdateItem={(updated, updatedAlbums) => {
-            setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
+            setItems((prev) => prev.map((i) => (i.dedupId === updated.dedupId ? updated : i)));
             if (updatedAlbums) setAlbums(updatedAlbums);
             setLightboxItem(updated);
           }}
@@ -664,7 +646,6 @@ export default function App() {
         />
       )}
 
-      {/* Android QR Pairing Modal */}
       {showQrModal && <PairAndroidModal onClose={() => setShowQrModal(false)} />}
     </div>
   );

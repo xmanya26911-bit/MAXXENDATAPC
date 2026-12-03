@@ -1,7 +1,7 @@
 import { RotateCcw, Trash2 } from 'lucide-react';
+import { mediaThumbUrl } from '../api/vaultClient';
 import type { MediaItem } from '../types/vault';
 import { daysUntilPurge, formatBytes } from '../utils/vaultHelpers';
-import { mediaThumbUrl } from '../api/vaultClient';
 
 interface TrashViewProps {
   items: MediaItem[];
@@ -35,21 +35,21 @@ export function TrashView({ items, onRestore, onPurgePermanent }: TrashViewProps
             const daysLeft = daysUntilPurge(item.purgeAt);
             return (
               <div
-                key={item.id}
+                key={item.dedupId}
                 className="rounded-xl border border-[#27272A] bg-[#121216] overflow-hidden flex flex-col"
               >
                 <div className="relative aspect-[16/10] bg-[#09090B]">
                   <img
-                    src={mediaThumbUrl(item.id)}
-                    alt={item.filename}
+                    src={mediaThumbUrl(item.dedupId)}
+                    alt={item.originalFilename}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover opacity-75"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
                   <div className="absolute bottom-2.5 left-3 right-3">
-                    <p className="text-sm font-medium text-white truncate">{item.filename}</p>
+                    <p className="text-sm font-medium text-white truncate">{item.originalFilename}</p>
                     <p className="text-xs text-amber-300 font-mono">
-                      {daysLeft} {daysLeft === 1 ? 'day' : 'days'} left before purge · {formatBytes(item.sizeBytes)}
+                      {daysLeft} {daysLeft === 1 ? 'day' : 'days'} left before purge · {formatBytes(item.originalSizeBytes)}
                     </p>
                   </div>
                 </div>

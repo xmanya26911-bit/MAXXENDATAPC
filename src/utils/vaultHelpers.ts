@@ -1,4 +1,4 @@
-import type { MediaItem } from '../types/vault';
+import type { MediaItem, VaultLedgerItem } from '../types/vault';
 
 export const TRASH_RETENTION_DAYS = 60;
 export const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -41,7 +41,10 @@ export function daysUntilPurge(purgeAt: number | null, now = Date.now()): number
   return Math.ceil(diff / (24 * 60 * 60 * 1000));
 }
 
-export function isExpiredTrashItem(item: Pick<MediaItem, 'trashedAt' | 'purgeAt'>, now = Date.now()): boolean {
+export function isExpiredTrashItem(
+  item: Pick<MediaItem, 'trashedAt' | 'purgeAt'>,
+  now = Date.now()
+): boolean {
   if (!item.trashedAt) return false;
   const effectivePurge = item.purgeAt ?? item.trashedAt + TRASH_RETENTION_MS;
   return now >= effectivePurge;
@@ -65,18 +68,20 @@ export function filterMediaItems(
 
     if (!wantTrashed) {
       if (options.kind === 'favorites' && !item.favorite) return false;
-      if (options.kind === 'photo' && item.mediaKind !== 'photo') return false;
-      if (options.kind === 'video' && item.mediaKind !== 'video') return false;
+      if (options.kind === 'photo' && item.isVideo) return false;
+      if (options.kind === 'video' && !item.isVideo) return false;
       if (options.album && options.album !== 'ALL' && !item.albums.includes(options.album)) {
         return false;
       }
     }
 
     if (query) {
-      const dateStr = new Date(item.capturedAt).toISOString().slice(0, 10);
-      const monthLabel = `${MONTH_NAMES[(item.month - 1 + 12) % 12]} ${item.year}`.toLowerCase();
+      const dt = new Date(item.captureTimestamp);
+      const dateStr = dt.toISOString().slice(0, 10);
+      const monthLabel = `${MONTH_NAMES[dt.getUTCMonth()]} ${dt.getUTCFullYear()}`.toLowerCase();
       const haystack = [
-        item.filename,
+        item.originalFilename,
+        item.dedupId,
         dateStr,
         monthLabel,
         ...item.albums,
@@ -94,12 +99,13 @@ export function filterMediaItems(
 }
 
 export function groupItemsByMonthYear(items: MediaItem[]): TimelineGroup[] {
-  const sorted = [...items].sort((a, b) => b.capturedAt - a.capturedAt);
+  const sorted = [...items].sort((a, b) => b.captureTimestamp - a.captureTimestamp);
   const map = new Map<string, TimelineGroup>();
 
   for (const item of sorted) {
-    const year = item.year || new Date(item.capturedAt).getUTCFullYear();
-    const month = item.month || new Date(item.capturedAt).getUTCMonth() + 1;
+    const dt = new Date(item.captureTimestamp || item.importedAt);
+    const year = dt.getUTCFullYear();
+    const month = dt.getUTCMonth() + 1;
     const key = `${year}-${String(month).padStart(2, '0')}`;
     let group = map.get(key);
     if (!group) {
@@ -117,4 +123,80 @@ export function groupItemsByMonthYear(items: MediaItem[]): TimelineGroup[] {
   }
 
   return Array.from(map.values());
+}
+
+/**
+ * Merges remote VaultLedgerItem entries from GitHub manifest.enc into local MediaItem[]
+ * by dedupId, preserving pcSynced / hfSynced true flags across Android and PC.
+ */
+export function mergeLedgerItems(
+  localItems: MediaItem[],
+  remoteItems: VaultLedgerItem[],
+  checkBlobExists: (dedupId: string) => boolean
+): MediaItem[] {
+  const byDedup = new Map<string, MediaItem>(
+    localItems.map((item) => [item.dedupId, { ...item }])
+  );
+
+  for (const remote of remoteItems) {
+    const existing = byDedup.get(remote.dedupId);
+    const localBlobOnDisk = checkBlobExists(remote.dedupId);
+
+    if (existing) {
+      byDedup.set(remote.dedupId, {
+        ...existing,
+        originalFilename: existing.originalFilename || remote.originalFilename,
+        mimeType: existing.mimeType || remote.mimeType,
+        captureTimestamp: existing.captureTimestamp || remote.captureTimestamp,
+        originalSizeBytes: existing.originalSizeBytes || remote.originalSizeBytes,
+        encryptedSizeBytes: existing.encryptedSizeBytes || remote.encryptedSizeBytes,
+        thumbSizeBytes: Math.max(existing.thumbSizeBytes, remote.thumbSizeBytes || 0),
+        durationMs: existing.durationMs || remote.durationMs || 0,
+        width: existing.width || remote.width || 0,
+        height: existing.height || remote.height || 0,
+        pcSynced: existing.pcSynced || localBlobOnDisk,
+        hfSynced: Boolean(existing.hfSynced || remote.hfSynced),
+        githubSynced: true,
+        phoneSynced: Boolean(existing.phoneSynced || remote.hfSynced || remote.pcSynced),
+      });
+    } else {
+      byDedup.set(remote.dedupId, {
+        ...remote,
+        pcSynced: localBlobOnDisk,
+        hfSynced: Boolean(remote.hfSynced),
+        githubSynced: true,
+        phoneSynced: true,
+        favorite: false,
+        albums: [],
+        aiTags: [],
+        trashedAt: null,
+        purgeAt: null,
+        integrityStatus: localBlobOnDisk ? 'unverified' : 'missing',
+        lastVerifiedAt: null,
+      });
+    }
+  }
+
+  return Array.from(byDedup.values());
+}
+
+export function toLedgerItem(item: MediaItem): VaultLedgerItem {
+  return {
+    uuid: item.uuid,
+    originalFilename: item.originalFilename,
+    mimeType: item.mimeType,
+    captureTimestamp: item.captureTimestamp,
+    importedAt: item.importedAt,
+    originalSizeBytes: item.originalSizeBytes,
+    encryptedSizeBytes: item.encryptedSizeBytes,
+    thumbSizeBytes: item.thumbSizeBytes,
+    dedupId: item.dedupId,
+    blobSha256: item.blobSha256,
+    isVideo: item.isVideo,
+    durationMs: item.durationMs,
+    width: item.width,
+    height: item.height,
+    pcSynced: item.pcSynced,
+    hfSynced: item.hfSynced,
+  };
 }

@@ -1,55 +1,59 @@
 export type EnvironmentMode = 'windows-d' | 'cloud-sandbox' | 'custom';
 
-export interface HFBucketConfig {
-  bucketName: string;
-  endpoint: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-}
-
-export interface GitHubLedgerConfig {
-  owner: string;
-  repo: string;
-  branch: string;
-  token: string;
-}
-
 export interface VaultConfig {
   autoLockMinutes: number;
-  hfBucket: HFBucketConfig;
-  githubLedger: GitHubLedgerConfig;
+  pcToken: string;
+  hfEndpoint: string;
+  hfBucket: string;
+  hfPrefix: string;
+  hfRegion: string;
+  hfAccessKey: string;
+  hfSecretKey: string;
+  githubOwner: string;
+  githubRepo: string;
+  githubBranch: string;
+  githubManifestPath: string;
+  githubPat: string;
 }
 
 export interface KeyMeta {
   vaultId: string;
-  kdf: 'PBKDF2-SHA256';
-  kdfIterations: number;
-  saltBase64: string;
-  keyCheckHmac: string;
-  pairToken: string;
+  kdf: 'pbkdf2';
+  pbkdf2Iterations: number;
+  saltHex: string;
+  keyVerifierHex: string;
   createdAt: number;
 }
 
 export type IntegrityStatus = 'verified' | 'corrupted' | 'missing' | 'unverified';
 
-export interface MediaItem {
-  id: string;
-  filename: string;
+export interface VaultLedgerItem {
+  uuid: string;
+  originalFilename: string;
   mimeType: string;
-  mediaKind: 'photo' | 'video';
-  sizeBytes: number;
+  captureTimestamp: number;
+  importedAt: number;
+  originalSizeBytes: number;
   encryptedSizeBytes: number;
-  capturedAt: number;
-  uploadedAt: number;
-  year: number;
-  month: number;
-  blobPath: string; // relative: blobs/YYYY/MM/<uuid>.mxd
-  thumbPath: string; // relative: thumbs/<uuid>.mxd.thumb
+  thumbSizeBytes: number;
   dedupId: string;
   blobSha256: string;
-  phoneSynced: boolean;
+  isVideo: boolean;
+  durationMs: number;
+  width: number;
+  height: number;
   pcSynced: boolean;
   hfSynced: boolean;
+}
+
+export interface VaultLedgerDocument {
+  version: number;
+  updatedAt: number;
+  items: VaultLedgerItem[];
+}
+
+export interface MediaItem extends VaultLedgerItem {
+  phoneSynced: boolean;
   githubSynced: boolean;
   favorite: boolean;
   albums: string[];
@@ -72,11 +76,12 @@ export interface VaultDatabase {
 }
 
 export interface VaultHealth {
+  ok: boolean;
   vaultId: string;
   environment: EnvironmentMode;
-  vaultRootDir: string;
-  freeDiskBytes: number;
-  totalDiskBytes: number;
+  vaultRoot: string;
+  freeBytes: number;
+  totalBytes: number;
   serverVersion: string;
   initialized: boolean;
   unlocked: boolean;
@@ -98,9 +103,9 @@ export interface VaultHealth {
 }
 
 export interface ScrubberReportItem {
-  id: string;
-  filename: string;
-  blobPath: string;
+  dedupId: string;
+  originalFilename: string;
+  blobRelPath: string;
   expectedSha256: string;
   actualSha256: string | null;
   status: IntegrityStatus;
@@ -116,21 +121,21 @@ export interface ScrubberReport {
   results: ScrubberReportItem[];
 }
 
-export interface AndroidPairingPayload {
-  serverUrl: string;
-  vaultId: string;
-  kdfSalt: string;
-  kdfIterations: number;
-  pairToken: string;
-  hfBucketConfig: {
-    bucketName: string;
-    endpoint: string;
-    accessKeyId: string;
-    secretAccessKey: string;
-  };
-  githubLedgerConfig: {
-    owner: string;
-    repo: string;
-    branch: string;
-  };
+export interface VaultPairingPayload {
+  pcUrl: string;
+  pcToken: string;
+  saltHex: string;
+  kdf: 'pbkdf2';
+  pbkdf2Iterations: number;
+  hfEndpoint: string;
+  hfBucket: string;
+  hfPrefix: string;
+  hfRegion: string;
+  hfAccessKey: string;
+  hfSecretKey: string;
+  githubOwner: string;
+  githubRepo: string;
+  githubBranch: string;
+  githubManifestPath: string;
+  githubPat: string;
 }

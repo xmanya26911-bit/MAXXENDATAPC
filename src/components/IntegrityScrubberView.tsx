@@ -32,11 +32,11 @@ export function IntegrityScrubberView({
     }
   }
 
-  async function handleRepair(id: string) {
-    setRepairingId(id);
+  async function handleRepair(dedupId: string) {
+    setRepairingId(dedupId);
     setError(null);
     try {
-      const res = await repairCorruptedBlob(id);
+      const res = await repairCorruptedBlob(dedupId);
       onHealthUpdate(res.health);
       await handleRunScan();
     } catch (err) {
@@ -54,7 +54,7 @@ export function IntegrityScrubberView({
             Bit-Rot Integrity Scrubber
           </h2>
           <p className="text-sm text-zinc-400 mt-1">
-            Reads every encrypted <span className="font-mono">.mxd</span> blob on disk and verifies its streaming SHA-256 digest against the vault ledger.
+            Reads every encrypted <span className="font-mono">blobs/&lt;dedupId&gt;.mxd</span> file on disk and verifies its SHA-256 digest against the vault ledger.
           </p>
         </div>
         <button
@@ -109,7 +109,7 @@ export function IntegrityScrubberView({
                 <thead>
                   <tr className="border-b border-[#27272A] text-zinc-400 bg-[#09090B]/50">
                     <th className="px-4 py-3 font-medium">File</th>
-                    <th className="px-4 py-3 font-medium">Blob Path</th>
+                    <th className="px-4 py-3 font-medium">Blob Key</th>
                     <th className="px-4 py-3 font-medium">SHA-256 Digest</th>
                     <th className="px-4 py-3 font-medium">Status</th>
                     <th className="px-4 py-3 font-medium text-right">Recovery</th>
@@ -117,9 +117,11 @@ export function IntegrityScrubberView({
                 </thead>
                 <tbody className="divide-y divide-[#27272A]">
                   {report.results.map((row) => (
-                    <tr key={row.id} className="hover:bg-[#1A1A20]/60">
-                      <td className="px-4 py-3 font-medium text-zinc-100">{row.filename}</td>
-                      <td className="px-4 py-3 font-mono text-zinc-400">{row.blobPath}</td>
+                    <tr key={row.dedupId} className="hover:bg-[#1A1A20]/60">
+                      <td className="px-4 py-3 font-medium text-zinc-100">{row.originalFilename}</td>
+                      <td className="px-4 py-3 font-mono text-zinc-400">
+                        blobs/{row.dedupId.slice(0, 16)}….mxd
+                      </td>
                       <td className="px-4 py-3 font-mono text-zinc-400">
                         {row.expectedSha256.slice(0, 16)}…
                       </td>
@@ -140,12 +142,12 @@ export function IntegrityScrubberView({
                         {row.status !== 'verified' ? (
                           <button
                             type="button"
-                            disabled={repairingId === row.id}
-                            onClick={() => handleRepair(row.id)}
+                            disabled={repairingId === row.dedupId}
+                            onClick={() => handleRepair(row.dedupId)}
                             className="inline-flex items-center gap-1.5 rounded-md bg-amber-600/20 border border-amber-500/40 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-600/30 cursor-pointer"
                           >
                             <Wrench className="w-3 h-3" />
-                            <span>{repairingId === row.id ? 'Repairing...' : 'Auto-Repair from HF'}</span>
+                            <span>{repairingId === row.dedupId ? 'Repairing...' : 'Auto-Repair from HF'}</span>
                           </button>
                         ) : (
                           <span className="text-zinc-500">Healthy</span>

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Check,
   Copy,
   Download,
   FolderPlus,
@@ -7,11 +8,10 @@ import {
   Sparkles,
   Trash2,
   X,
-  Check,
 } from 'lucide-react';
+import { mediaStreamUrl, runAiTagging } from '../api/vaultClient';
 import type { EnvironmentMode, MediaItem } from '../types/vault';
 import { formatBytes } from '../utils/vaultHelpers';
-import { mediaStreamUrl, runAiTagging } from '../api/vaultClient';
 import { ShieldBadgeRow } from './ShieldBadgeRow';
 
 interface MediaLightboxProps {
@@ -53,7 +53,7 @@ export function MediaLightbox({
     setAiLoading(true);
     setAiError(null);
     try {
-      const res = await runAiTagging(item.id);
+      const res = await runAiTagging(item.dedupId);
       onUpdateItem(res.item);
     } catch (err) {
       setAiError(err instanceof Error ? err.message : 'AI tagging failed.');
@@ -101,16 +101,15 @@ export function MediaLightbox({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`Media viewer: ${item.filename}`}
+      aria-label={`Media viewer: ${item.originalFilename}`}
       className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4 lg:p-8"
     >
       <div className="w-full max-w-6xl h-[90vh] rounded-2xl border border-[#27272A] bg-[#121216] overflow-hidden flex flex-col lg:flex-row">
-        {/* Media Viewport */}
         <div className="relative flex-1 bg-[#050507] flex items-center justify-center min-h-[300px] overflow-hidden p-4">
-          {item.mediaKind === 'video' ? (
+          {item.isVideo ? (
             <video
-              key={item.id}
-              src={mediaStreamUrl(item.id)}
+              key={item.dedupId}
+              src={mediaStreamUrl(item.dedupId)}
               controls
               playsInline
               preload="metadata"
@@ -118,8 +117,8 @@ export function MediaLightbox({
             />
           ) : (
             <img
-              src={mediaStreamUrl(item.id)}
-              alt={item.aiCaption || item.filename}
+              src={mediaStreamUrl(item.dedupId)}
+              alt={item.aiCaption || item.originalFilename}
               referrerPolicy="no-referrer"
               className="max-w-full max-h-full object-contain rounded-lg"
             />
@@ -135,13 +134,12 @@ export function MediaLightbox({
           </button>
         </div>
 
-        {/* Metadata & Protection Inspector */}
         <aside className="w-full lg:w-[380px] border-t lg:border-t-0 lg:border-l border-[#27272A] bg-[#121216] flex flex-col overflow-y-auto">
           <div className="flex items-center justify-between px-5 py-4 border-b border-[#27272A]">
             <div className="min-w-0">
-              <h2 className="text-base font-semibold text-white truncate">{item.filename}</h2>
+              <h2 className="text-base font-semibold text-white truncate">{item.originalFilename}</h2>
               <p className="text-xs text-zinc-400">
-                {new Date(item.capturedAt).toLocaleString()}
+                {new Date(item.captureTimestamp).toLocaleString()}
               </p>
             </div>
             <button
@@ -155,7 +153,6 @@ export function MediaLightbox({
           </div>
 
           <div className="p-5 space-y-6 flex-1">
-            {/* Quick Actions */}
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -171,8 +168,8 @@ export function MediaLightbox({
               </button>
 
               <a
-                href={mediaStreamUrl(item.id, true)}
-                download={item.filename}
+                href={mediaStreamUrl(item.dedupId, true)}
+                download={item.originalFilename}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-[#22222A] transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -191,7 +188,6 @@ export function MediaLightbox({
               </button>
             </div>
 
-            {/* 4-Shield Protection */}
             <div>
               <h3 className="text-xs font-semibold text-zinc-300 mb-2.5">4-Layer Shield Status</h3>
               <ShieldBadgeRow
@@ -203,7 +199,6 @@ export function MediaLightbox({
               />
             </div>
 
-            {/* AI Metadata Tagging */}
             <div className="border-t border-[#27272A] pt-5">
               <div className="flex items-center justify-between mb-2.5">
                 <h3 className="text-xs font-semibold text-zinc-300">AI Metadata Index</h3>
@@ -244,7 +239,6 @@ export function MediaLightbox({
               )}
             </div>
 
-            {/* Albums */}
             <div className="border-t border-[#27272A] pt-5">
               <h3 className="text-xs font-semibold text-zinc-300 mb-2.5">Albums</h3>
               <div className="flex flex-wrap gap-1.5 mb-3">
@@ -285,7 +279,6 @@ export function MediaLightbox({
               </form>
             </div>
 
-            {/* Cryptographic Telemetry */}
             <div className="border-t border-[#27272A] pt-5 space-y-2 text-xs">
               <h3 className="text-xs font-semibold text-zinc-300 mb-2">Cryptographic Verification</h3>
               <div className="flex justify-between text-zinc-400">
@@ -295,13 +288,13 @@ export function MediaLightbox({
               <div className="flex justify-between text-zinc-400">
                 <span>Plaintext / Blob</span>
                 <span className="font-mono text-zinc-200">
-                  {formatBytes(item.sizeBytes)} / {formatBytes(item.encryptedSizeBytes)}
+                  {formatBytes(item.originalSizeBytes)} / {formatBytes(item.encryptedSizeBytes)}
                 </span>
               </div>
               <div className="flex justify-between text-zinc-400">
-                <span>Vault Path</span>
-                <span className="font-mono text-zinc-300 truncate max-w-[200px]" title={item.blobPath}>
-                  {item.blobPath}
+                <span>Blob Key</span>
+                <span className="font-mono text-zinc-300 truncate max-w-[200px]" title={`blobs/${item.dedupId}.mxd`}>
+                  blobs/{item.dedupId.slice(0, 12)}….mxd
                 </span>
               </div>
               <div className="flex justify-between text-zinc-400">

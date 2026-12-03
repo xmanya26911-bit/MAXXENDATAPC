@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Film, Heart, Image as ImageIcon, ShieldAlert, Upload, Sparkles } from 'lucide-react';
+import { Film, Heart, Image as ImageIcon, ShieldAlert, Sparkles, Upload } from 'lucide-react';
+import { mediaThumbUrl } from '../api/vaultClient';
 import type { EnvironmentMode, MediaItem } from '../types/vault';
 import { formatBytes, groupItemsByMonthYear } from '../utils/vaultHelpers';
-import { mediaThumbUrl } from '../api/vaultClient';
 import { ShieldBadgeRow } from './ShieldBadgeRow';
 
 interface GalleryTimelineProps {
@@ -21,20 +21,22 @@ function MediaCardThumb({ item }: { item: MediaItem }) {
   if (failed) {
     return (
       <div className="w-full h-full flex flex-col items-center justify-center bg-[#141419] text-zinc-500 p-4 text-center">
-        {item.mediaKind === 'video' ? (
+        {item.isVideo ? (
           <Film className="w-8 h-8 mb-2 text-zinc-400" />
         ) : (
           <ImageIcon className="w-8 h-8 mb-2 text-zinc-400" />
         )}
-        <span className="text-xs font-medium text-zinc-300 truncate max-w-full">{item.filename}</span>
+        <span className="text-xs font-medium text-zinc-300 truncate max-w-full">
+          {item.originalFilename}
+        </span>
       </div>
     );
   }
 
   return (
     <img
-      src={mediaThumbUrl(item.id)}
-      alt={item.aiCaption || item.filename}
+      src={mediaThumbUrl(item.dedupId)}
+      alt={item.aiCaption || item.originalFilename}
       referrerPolicy="no-referrer"
       loading="lazy"
       onError={() => setFailed(true)}
@@ -103,14 +105,14 @@ export function GalleryTimeline({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {group.items.map((item) => (
               <article
-                key={item.id}
+                key={item.dedupId}
                 className="group relative rounded-xl border border-[#27272A] bg-[#121216] overflow-hidden flex flex-col"
               >
                 <div className="relative aspect-[4/3] bg-[#09090B] overflow-hidden">
                   <button
                     type="button"
                     onClick={() => onSelect(item)}
-                    aria-label={`Inspect ${item.filename}`}
+                    aria-label={`Inspect ${item.originalFilename}`}
                     className="w-full h-full block text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                   >
                     <MediaCardThumb item={item} />
@@ -144,7 +146,11 @@ export function GalleryTimeline({
                         e.stopPropagation();
                         onToggleFavorite(item);
                       }}
-                      aria-label={item.favorite ? `Remove ${item.filename} from favorites` : `Favorite ${item.filename}`}
+                      aria-label={
+                        item.favorite
+                          ? `Remove ${item.originalFilename} from favorites`
+                          : `Favorite ${item.originalFilename}`
+                      }
                       className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
                         item.favorite
                           ? 'bg-rose-600/90 border-rose-400/40 text-white'
@@ -155,7 +161,7 @@ export function GalleryTimeline({
                     </button>
                   </div>
 
-                  {item.mediaKind === 'video' && (
+                  {item.isVideo && (
                     <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-md bg-[#09090B]/85 border border-[#27272A] px-2 py-0.5 text-[11px] font-mono text-zinc-200 pointer-events-none">
                       <Film className="w-3 h-3 text-blue-400" />
                       <span>VIDEO</span>
@@ -163,11 +169,11 @@ export function GalleryTimeline({
                   )}
 
                   <div className="absolute bottom-2.5 left-3 right-16 pointer-events-none">
-                    <p className="text-sm font-medium text-white truncate">{item.filename}</p>
+                    <p className="text-sm font-medium text-white truncate">{item.originalFilename}</p>
                     <p className="text-xs text-zinc-300 flex items-center gap-1.5 truncate">
-                      <span>{new Date(item.capturedAt).toLocaleDateString()}</span>
+                      <span>{new Date(item.captureTimestamp).toLocaleDateString()}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono">{formatBytes(item.sizeBytes)}</span>
+                      <span className="font-mono">{formatBytes(item.originalSizeBytes)}</span>
                     </p>
                   </div>
                 </div>
@@ -177,7 +183,7 @@ export function GalleryTimeline({
                     {item.aiCategory ? (
                       <span className="text-zinc-200 font-medium">{item.aiCategory}</span>
                     ) : (
-                      <span>{item.mediaKind === 'video' ? 'Encrypted Video' : 'Encrypted Photo'}</span>
+                      <span>{item.isVideo ? 'Encrypted Video' : 'Encrypted Photo'}</span>
                     )}
                     {item.albums.length > 0 && (
                       <>

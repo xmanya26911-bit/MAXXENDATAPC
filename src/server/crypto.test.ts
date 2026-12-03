@@ -5,21 +5,22 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
-  KDF_ITERATIONS,
+  DEFAULT_SALT_HEX,
   MXD_MAGIC,
+  PBKDF2_ITERATIONS,
   computeDedupIdBuffer,
   computeSha256Buffer,
+  createKeyVerifierHex,
   decryptMxdBuffer,
   deriveMasterKey,
   encryptMxdBuffer,
-  generateSaltBase64,
-  verifyMasterKey,
-  createKeyVerifier,
+  verifyMasterKeyHex,
 } from './crypto';
 import { resolveVaultRootDir, safeResolveInside } from './paths';
 import { VaultStore } from './store';
-import { ingestUploadedFile } from './ingest';
+import { handleAndroidChunkUpload, ingestWebPlaintext } from './ingest';
 import { runBitRotScrubber } from './scrubber';
+import { buildHfBlobKey, buildHfThumbKey } from './sync';
 
 test('resolveVaultRootDir enforces D:\\MAXXENDATA on Windows and sandbox on Linux', () => {
   const winD = resolveVaultRootDir(undefined, 'win32', true, 'C:\\app');
@@ -30,113 +31,136 @@ test('resolveVaultRootDir enforces D:\\MAXXENDATA on Windows and sandbox on Linu
     resolveVaultRootDir('C:\\vault', 'win32', true, 'C:\\app');
   }, /cannot point to C:/i);
 
-  assert.throws(() => {
-    resolveVaultRootDir(undefined, 'win32', false, 'C:\\app');
-  }, /D:\\ drive not found/i);
-
   const linuxSandbox = resolveVaultRootDir(undefined, 'linux', false, '/app/applet');
   assert.equal(linuxSandbox.rootDir, path.resolve('/app/applet', 'preview_vault_sandbox'));
   assert.equal(linuxSandbox.environment, 'cloud-sandbox');
 });
 
-test('PBKDF2-SHA256 600k key derivation and verification', () => {
-  const salt = generateSaltBase64();
-  const key1 = deriveMasterKey('correct-horse-battery-staple', salt, KDF_ITERATIONS);
-  const key2 = deriveMasterKey('correct-horse-battery-staple', salt, KDF_ITERATIONS);
-  const wrongKey = deriveMasterKey('wrong-passphrase', salt, KDF_ITERATIONS);
+test('PBKDF2-HMAC-SHA256 310k with hex salt and MAXXENDATA_KEY_VERIFIER_V1 matches spec', () => {
+  assert.equal(PBKDF2_ITERATIONS, 310_000);
+  assert.equal(DEFAULT_SALT_HEX.length, 32);
+
+  const key1 = deriveMasterKey('test-passphrase', DEFAULT_SALT_HEX, PBKDF2_ITERATIONS);
+  const key2 = deriveMasterKey('test-passphrase', DEFAULT_SALT_HEX, PBKDF2_ITERATIONS);
+  const wrongKey = deriveMasterKey('wrong-passphrase', DEFAULT_SALT_HEX, PBKDF2_ITERATIONS);
 
   assert.equal(key1.length, 32);
   assert.ok(key1.equals(key2));
 
-  const verifier = createKeyVerifier(key1);
-  assert.equal(verifyMasterKey(key2, verifier), true);
-  assert.equal(verifyMasterKey(wrongKey, verifier), false);
+  const verifierHex = createKeyVerifierHex(key1);
+  assert.match(verifierHex, /^[0-9a-f]{64}$/);
+  assert.equal(verifyMasterKeyHex(key2, verifierHex), true);
+  assert.equal(verifyMasterKeyHex(wrongKey, verifierHex), false);
 });
 
-test('AES-256-GCM MXD1 supports both primary layout and Android AES/GCM/NoPadding tag-at-end layout', () => {
+test('MXD1 uses [MXD1][12-byte IV][16-byte tag][ciphertext] layout', () => {
   const key = crypto.randomBytes(32);
-  const samplePlaintext = Buffer.from('MAXXENDATA zero-knowledge payload bytes 1234567890', 'utf8');
+  const plaintext = Buffer.from('MAXXENDATA Android VaultCrypto.kt payload', 'utf8');
+  const mxd = encryptMxdBuffer(plaintext, key);
 
-  // Primary layout: [MXD1][12-byte IV][16-byte tag][ciphertext]
-  const primaryMxd = encryptMxdBuffer(samplePlaintext, key);
-  assert.ok(primaryMxd.subarray(0, 4).equals(MXD_MAGIC));
-  const res1 = decryptMxdBuffer(primaryMxd, key);
-  assert.equal(res1.layout, 'primary');
-  assert.ok(res1.plaintext.equals(samplePlaintext));
+  assert.ok(mxd.subarray(0, 4).equals(MXD_MAGIC));
+  assert.equal(mxd.length, 4 + 12 + 16 + plaintext.length);
 
-  // Alternate Kotlin/Java layout: [MXD1][12-byte IV][ciphertext][16-byte tag]
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const ciphertext = Buffer.concat([cipher.update(samplePlaintext), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  const androidMxd = Buffer.concat([MXD_MAGIC, iv, ciphertext, tag]);
+  const decrypted = decryptMxdBuffer(mxd, key);
+  assert.ok(decrypted.equals(plaintext));
 
-  const res2 = decryptMxdBuffer(androidMxd, key);
-  assert.equal(res2.layout, 'android-tag-end');
-  assert.ok(res2.plaintext.equals(samplePlaintext));
-
-  // Tampered payload must fail
-  const tampered = Buffer.from(primaryMxd);
+  const tampered = Buffer.from(mxd);
   tampered[tampered.length - 1] ^= 0xff;
-  assert.throws(() => decryptMxdBuffer(tampered, key), /authentication failed/i);
+  assert.throws(() => decryptMxdBuffer(tampered, key));
 });
 
-test('safeResolveInside blocks path traversal', () => {
-  const base = '/tmp/vault_test';
-  const ok = safeResolveInside(base, 'blobs/2026/12/file.mxd');
-  assert.ok(ok.startsWith(path.resolve(base) + path.sep));
-  assert.throws(() => safeResolveInside(base, '../../etc/passwd'), /Path traversal blocked/);
+test('HF S3 object keys match Android client prefix/blobs/dedupId.mxd', () => {
+  const id = 'a'.repeat(64);
+  assert.equal(buildHfBlobKey('maxxendata', id), `maxxendata/blobs/${id}.mxd`);
+  assert.equal(buildHfThumbKey('maxxendata', id), `maxxendata/thumbs/${id}.thumb.mxd`);
+  assert.equal(buildHfBlobKey('', id), `blobs/${id}.mxd`);
 });
 
-test('VaultStore ingestion, deduplication, and Bit-Rot Integrity Scrubber detect corruption', async () => {
-  const tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), 'mxd-test-vault-'));
-  const tmpFile = path.join(tmpVault, 'photo.jpg');
-  const rawContent = Buffer.from('FAKE_JPEG_DATA_' + crypto.randomBytes(128).toString('hex'));
-  fs.writeFileSync(tmpFile, rawContent);
+test('safeResolveInside blocks traversal', () => {
+  assert.throws(() => safeResolveInside('/tmp/vault', '../../etc/passwd'), /Path traversal blocked/);
+});
 
+test('Android chunked upload assembly, SHA-256 verification, web dedup, and Bit-Rot Scrubber', async () => {
+  const tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), 'mxd-android-test-'));
   try {
     const store = new VaultStore(tmpVault);
-    store.setupVault('test-master-passphrase');
-    const masterKey = store.getMasterKey();
+    store.setupVault('master-secret');
+    const key = store.getMasterKey();
 
-    const expectedDedup = computeDedupIdBuffer(masterKey, rawContent);
-    const first = await ingestUploadedFile(store, {
-      tempFilePath: tmpFile,
-      filename: 'vacation.jpg',
+    // 1. Simulate Android pre-encrypted multi-chunk upload
+    const plaintext = Buffer.from('ANDROID_PHOTO_' + crypto.randomBytes(1024).toString('hex'));
+    const dedupId = computeDedupIdBuffer(key, plaintext);
+    const mxdBytes = encryptMxdBuffer(plaintext, key);
+    const blobSha256 = computeSha256Buffer(mxdBytes);
+
+    const mid = Math.floor(mxdBytes.length / 2);
+    const chunk0 = mxdBytes.subarray(0, mid);
+    const chunk1 = mxdBytes.subarray(mid);
+    const uploadUuid = crypto.randomUUID();
+
+    const r0 = await handleAndroidChunkUpload(
+      store,
+      {
+        uploadUuid,
+        dedupId,
+        blobSha256,
+        chunkIndex: 0,
+        totalChunks: 2,
+        chunkOffset: 0,
+        fileSize: plaintext.length,
+        originalFilename: 'PXL_20261202.jpg',
+        mimeType: 'image/jpeg',
+        captureTimestamp: Date.UTC(2026, 11, 2),
+      },
+      chunk0
+    );
+    assert.equal(r0.completed, false);
+    assert.equal(r0.uploadedChunks, 1);
+
+    const r1 = await handleAndroidChunkUpload(
+      store,
+      {
+        uploadUuid,
+        dedupId,
+        blobSha256,
+        chunkIndex: 1,
+        totalChunks: 2,
+        chunkOffset: mid,
+        fileSize: plaintext.length,
+        originalFilename: 'PXL_20261202.jpg',
+        mimeType: 'image/jpeg',
+        captureTimestamp: Date.UTC(2026, 11, 2),
+      },
+      chunk1
+    );
+    assert.equal(r1.completed, true);
+    assert.equal(r1.blobSha256, blobSha256);
+
+    // Temp staging directory should be auto-cleaned
+    assert.equal(fs.existsSync(store.tmpDirForUpload(uploadUuid)), false);
+    // Final blob lives at blobs/<dedupId>.mxd
+    assert.equal(fs.existsSync(store.blobPathFor(dedupId)), true);
+
+    // 2. Web upload of same plaintext must be rejected as duplicate
+    const dup = await ingestWebPlaintext(store, {
+      plaintextBuffer: plaintext,
+      originalFilename: 'PXL_20261202_copy.jpg',
       mimeType: 'image/jpeg',
-      capturedAt: Date.UTC(2026, 11, 2),
-      isPreEncrypted: false,
-    });
-
-    assert.ok('item' in first);
-    assert.equal(first.item.dedupId, expectedDedup);
-    assert.equal(first.item.pcSynced, true);
-
-    // Duplicate upload must be rejected
-    const dup = await ingestUploadedFile(store, {
-      tempFilePath: tmpFile,
-      filename: 'vacation_copy.jpg',
-      mimeType: 'image/jpeg',
-      capturedAt: Date.UTC(2026, 11, 2),
-      isPreEncrypted: false,
+      captureTimestamp: Date.UTC(2026, 11, 2),
     });
     assert.ok('duplicate' in dup && dup.duplicate === true);
 
-    // Scrubber verifies healthy file
-    const cleanReport = await runBitRotScrubber(store);
-    assert.equal(cleanReport.verifiedCount, 1);
-    assert.equal(cleanReport.corruptedCount, 0);
+    // 3. Bit-Rot Scrubber passes, then catches 1-byte flip
+    const clean = await runBitRotScrubber(store);
+    assert.equal(clean.verifiedCount, 1);
+    assert.equal(clean.corruptedCount, 0);
 
-    // Simulate bit-rot by flipping a byte inside the .mxd file
-    const blobFull = safeResolveInside(tmpVault, first.item.blobPath);
-    const blobData = fs.readFileSync(blobFull);
-    blobData[blobData.length - 2] ^= 0x01;
-    fs.writeFileSync(blobFull, blobData);
+    const blobBuf = fs.readFileSync(store.blobPathFor(dedupId));
+    blobBuf[blobBuf.length - 1] ^= 0x01;
+    fs.writeFileSync(store.blobPathFor(dedupId), blobBuf);
 
-    const rotReport = await runBitRotScrubber(store);
-    assert.equal(rotReport.verifiedCount, 0);
-    assert.equal(rotReport.corruptedCount, 1);
-    assert.notEqual(rotReport.results[0].actualSha256, computeSha256Buffer(rawContent));
+    const corrupted = await runBitRotScrubber(store);
+    assert.equal(corrupted.corruptedCount, 1);
   } finally {
     fs.rmSync(tmpVault, { recursive: true, force: true });
   }

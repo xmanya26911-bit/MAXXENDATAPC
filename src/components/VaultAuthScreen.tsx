@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, KeyRound, Lock, ShieldCheck, ChevronDown, ChevronUp } from 'lucide-react';
-import type { VaultHealth } from '../types/vault';
+import { ChevronDown, ChevronUp, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import { setupVault, unlockVault } from '../api/vaultClient';
+import type { VaultHealth } from '../types/vault';
 
 interface VaultAuthScreenProps {
   health: VaultHealth;
@@ -12,7 +12,7 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
   const isSetup = !health.initialized;
   const [passphrase, setPassphrase] = useState('');
   const [confirmPassphrase, setConfirmPassphrase] = useState('');
-  const [importedSalt, setImportedSalt] = useState('');
+  const [saltHex, setSaltHex] = useState('');
   const [showSaltInput, setShowSaltInput] = useState(false);
   const [includeSamples, setIncludeSamples] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
@@ -39,7 +39,7 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
         const res = await setupVault({
           passphrase,
           confirmPassphrase,
-          importedSaltBase64: importedSalt.trim() || undefined,
+          saltHex: saltHex.trim() || undefined,
           includeSamples,
         });
         onAuthenticated(res.health);
@@ -70,10 +70,10 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
             </div>
             <div>
               <h1 className="text-xl font-semibold tracking-tight text-white">
-                {isSetup ? 'Initialize MAXXENDATA Vault' : 'Unlock MAXXENDATA Vault'}
+                {isSetup ? 'Initialize MAXXENDATA PC Vault' : 'Unlock MAXXENDATA PC Vault'}
               </h1>
               <p className="text-xs text-zinc-400">
-                PBKDF2-SHA256 · 600,000 iterations · AES-256-GCM
+                PBKDF2-HMAC-SHA256 · 310,000 iterations · MXD1 AES-256-GCM
               </p>
             </div>
           </div>
@@ -81,8 +81,8 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
           <div className="mb-6 rounded-xl border border-[#27272A] bg-[#09090B] px-4 py-3 text-xs text-zinc-400 space-y-1">
             <div className="flex items-center justify-between gap-2">
               <span>Storage Root</span>
-              <span className="font-mono text-zinc-200 truncate max-w-[230px]" title={health.vaultRootDir}>
-                {health.vaultRootDir}
+              <span className="font-mono text-zinc-200 truncate max-w-[230px]" title={health.vaultRoot}>
+                {health.vaultRoot}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -142,20 +142,20 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
                     className="flex items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
                   >
                     {showSaltInput ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                    <span>Import existing KDF salt from Android QR pairing</span>
+                    <span>Configure custom 16-byte hex salt (optional)</span>
                   </button>
 
                   {showSaltInput && (
                     <div className="mt-2">
                       <label htmlFor="imported-salt" className="block text-xs text-zinc-400 mb-1">
-                        Base64 KDF Salt (optional)
+                        32-char hex saltHex (defaults to Android v1 salt)
                       </label>
                       <input
                         id="imported-salt"
                         type="text"
-                        value={importedSalt}
-                        onChange={(e) => setImportedSalt(e.target.value)}
-                        placeholder="Paste 16-byte Base64 salt from Android"
+                        value={saltHex}
+                        onChange={(e) => setSaltHex(e.target.value)}
+                        placeholder="4d415858454e444154415f56315f5341"
                         className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-zinc-200 placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
                       />
                     </div>

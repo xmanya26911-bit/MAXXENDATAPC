@@ -9,7 +9,7 @@ export interface ResolvedVaultPath {
 
 /**
  * Resolves VAULT_ROOT_DIR strictly honoring Windows D:\ drive policy:
- * 1. process.env.VAULT_ROOT_DIR if explicitly set (never C:\ on Windows unless forced, validated below)
+ * 1. process.env.VAULT_ROOT_DIR if explicitly set (never C:\ on Windows)
  * 2. On Windows (win32) with D:\ present -> D:\MAXXENDATA (never C:\)
  * 3. On Linux/macOS cloud sandbox -> ./preview_vault_sandbox
  */
@@ -39,7 +39,7 @@ export function resolveVaultRootDir(
       };
     }
     throw new Error(
-      'D:\\ drive not found on Windows. MAXXENDATA Vault refuses to store data on C:\\. Mount D:\\ or set VAULT_ROOT_DIR to a non-C:\\ drive.'
+      'D:\\ drive not found on Windows. MAXXENDATA PC Vault refuses to store data on C:\\. Mount D:\\ or set VAULT_ROOT_DIR to a non-C:\\ drive.'
     );
   }
 
@@ -90,6 +90,14 @@ export function safeResolveInside(baseDir: string, relativePath: string): string
     throw new Error(`Path traversal blocked for: ${relativePath}`);
   }
   return resolvedTarget;
+}
+
+export function sanitizeIdentifier(id: string, label = 'identifier'): string {
+  const trimmed = String(id ?? '').trim();
+  if (!/^[a-zA-Z0-9_-]{4,128}$/.test(trimmed)) {
+    throw new Error(`Invalid ${label}: must be 4-128 alphanumeric/hex/dash characters.`);
+  }
+  return trimmed;
 }
 
 export function getDiskSpace(rootDir: string): { freeBytes: number; totalBytes: number } {
