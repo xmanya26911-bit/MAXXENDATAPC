@@ -1,7 +1,11 @@
+import crypto from 'crypto';
 import fs from 'fs';
+import path from 'path';
+import { pipeline } from 'stream/promises';
 import {
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -15,6 +19,7 @@ import {
   computeSha256File,
   decryptMxdBuffer,
   encryptMxdBuffer,
+  inspectMxdFileStream,
 } from './crypto';
 import { VaultStore, writeBufferAtomic } from './store';
 import { mergeLedgerItems, toLedgerItem } from '../utils/vaultHelpers';
@@ -33,7 +38,7 @@ function createHfS3Client(config: VaultConfig): S3Client {
   if (!config.hfBucket || !config.hfAccessKey || !config.hfSecretKey) {
     throw new Error('Hugging Face S3 Bucket credentials are not configured.');
   }
-  const endpoint = (config.hfEndpoint || 'https://s3.huggingface.co').trim();
+  const endpoint = (config.hfEndpoint || 'https://s3.hf.co').trim();
   const parsed = new URL(endpoint);
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error('Invalid S3 endpoint protocol.');
@@ -43,6 +48,8 @@ function createHfS3Client(config: VaultConfig): S3Client {
     region: (config.hfRegion || 'us-east-1').trim(),
     endpoint,
     forcePathStyle: true,
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    responseChecksumValidation: 'WHEN_REQUIRED',
     credentials: {
       accessKeyId: config.hfAccessKey.trim(),
       secretAccessKey: config.hfSecretKey.trim(),
@@ -180,37 +187,633 @@ export async function restoreBlobFromHF(store: VaultStore, dedupId: string): Pro
   return target;
 }
 
-export async function restoreMissingFromHF(store: VaultStore): Promise<{
-  restored: number;
+export interface HfS3Like {
+  send(command: unknown): Promise<unknown>;
+}
+
+export interface HfPullStatus {
+  running: boolean;
+  phase: 'idle' | 'indexing' | 'caching';
+  totalRemote: number;
+  indexed: number;
+  cachedBlobs: number;
+  skippedExisting: number;
+  errors: string[];
+  message: string;
+  updatedAt: number;
+}
+
+const inFlightBlobs = new Map<string, Promise<MediaItem>>();
+const activePullJobs = new Map<string, Promise<void>>();
+const pullStatusByRoot = new Map<string, HfPullStatus>();
+
+function defaultPullStatus(): HfPullStatus {
+  return {
+    running: false,
+    phase: 'idle',
+    totalRemote: 0,
+    indexed: 0,
+    cachedBlobs: 0,
+    skippedExisting: 0,
+    errors: [],
+    message: 'Idle',
+    updatedAt: Date.now(),
+  };
+}
+
+export function getHfPullStatus(store: VaultStore): HfPullStatus {
+  return { ...(pullStatusByRoot.get(store.rootDir) ?? defaultPullStatus()) };
+}
+
+function setPullStatus(store: VaultStore, patch: Partial<HfPullStatus>): HfPullStatus {
+  const next: HfPullStatus = {
+    ...(pullStatusByRoot.get(store.rootDir) ?? defaultPullStatus()),
+    ...patch,
+    updatedAt: Date.now(),
+  };
+  pullStatusByRoot.set(store.rootDir, next);
+  return next;
+}
+
+async function streamS3BodyToFileAtomic(body: unknown, destPath: string): Promise<void> {
+  if (!body) throw new Error('Empty S3 response body.');
+  const dir = path.dirname(destPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(destPath)}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`
+  );
+
+  try {
+    if (Buffer.isBuffer(body)) {
+      fs.writeFileSync(tmpPath, body);
+    } else if (typeof (body as NodeJS.ReadableStream).pipe === 'function') {
+      await pipeline(body as NodeJS.ReadableStream, fs.createWriteStream(tmpPath));
+    } else {
+      const chunks: Buffer[] = [];
+      for await (const chunk of body as AsyncIterable<Uint8Array>) {
+        chunks.push(Buffer.from(chunk));
+      }
+      fs.writeFileSync(tmpPath, Buffer.concat(chunks));
+    }
+    fs.renameSync(tmpPath, destPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+interface DiscoveredHfEntry {
+  dedupId: string;
+  blobKey: string;
+  blobSize: number;
+  thumbKey?: string;
+  lastModifiedMs: number;
+}
+
+async function listHfBucketEntries(
+  s3: HfS3Like,
+  bucket: string,
+  hfPrefix: string
+): Promise<DiscoveredHfEntry[]> {
+  const cleanPrefix = hfPrefix.trim().replace(/^\/+|\/+$/g, '');
+  const listWithPrefix = async (prefix?: string) => {
+    const blobs = new Map<string, { blobKey: string; blobSize: number; lastModifiedMs: number }>();
+    const thumbs = new Map<string, string>();
+    let token: string | undefined;
+
+    do {
+      const resp = (await s3.send(
+        new ListObjectsV2Command({
+          Bucket: bucket,
+          ...(prefix ? { Prefix: prefix } : {}),
+          ...(token ? { ContinuationToken: token } : {}),
+        })
+      )) as {
+        Contents?: Array<{ Key?: string; Size?: number; LastModified?: Date }>;
+        IsTruncated?: boolean;
+        NextContinuationToken?: string;
+      };
+
+      for (const obj of resp.Contents ?? []) {
+        const key = obj.Key ?? '';
+        const blobMatch = /(?:^|\/)blobs\/([a-fA-F0-9]{16,128})\.mxd$/.exec(key);
+        if (blobMatch) {
+          blobs.set(blobMatch[1].toLowerCase(), {
+            blobKey: key,
+            blobSize: typeof obj.Size === 'number' ? obj.Size : 0,
+            lastModifiedMs: obj.LastModified ? obj.LastModified.getTime() : Date.now(),
+          });
+          continue;
+        }
+        const thumbMatch = /(?:^|\/)thumbs\/([a-fA-F0-9]{16,128})\.thumb\.mxd$/.exec(key);
+        if (thumbMatch) {
+          thumbs.set(thumbMatch[1].toLowerCase(), key);
+        }
+      }
+
+      token = resp.IsTruncated ? resp.NextContinuationToken : undefined;
+    } while (token);
+
+    return { blobs, thumbs };
+  };
+
+  let listed = await listWithPrefix(cleanPrefix ? `${cleanPrefix}/` : undefined);
+  if (listed.blobs.size === 0 && cleanPrefix) {
+    listed = await listWithPrefix(undefined);
+  }
+
+  const entries: DiscoveredHfEntry[] = [];
+  for (const [dedupId, blobInfo] of listed.blobs.entries()) {
+    entries.push({
+      dedupId,
+      blobKey: blobInfo.blobKey,
+      blobSize: blobInfo.blobSize,
+      thumbKey: listed.thumbs.get(dedupId),
+      lastModifiedMs: blobInfo.lastModifiedMs,
+    });
+  }
+  return entries;
+}
+
+/**
+ * Singleflight-protected blob materializer:
+ * - Never downloads a blob that already exists and passes integrity/GCM verification on D:\.
+ * - Deduplicates concurrent callers (e.g. background cacher + multiple HTTP Range requests).
+ */
+export async function ensureBlobLocal(
+  store: VaultStore,
+  rawDedupId: string,
+  s3Override?: HfS3Like
+): Promise<{ item: MediaItem; downloaded: boolean }> {
+  const dedupId = rawDedupId.trim().toLowerCase();
+  const flightKey = `${store.rootDir}:${dedupId}`;
+
+  const existingFlight = inFlightBlobs.get(flightKey);
+  if (existingFlight) {
+    const item = await existingFlight;
+    return { item, downloaded: false };
+  }
+
+  let didDownload = false;
+  const task = (async (): Promise<MediaItem> => {
+    const db = store.getDatabase();
+    const item = db.items.find((i) => i.dedupId.toLowerCase() === dedupId);
+    if (!item) throw new Error('Media item not found.');
+
+    const blobFull = store.blobPathFor(dedupId);
+    const thumbFull = store.thumbPathFor(dedupId);
+    const masterKey = store.isUnlocked() ? store.getMasterKey() : null;
+
+    if (fs.existsSync(blobFull) && fs.statSync(blobFull).size >= 32) {
+      const actualSha = await computeSha256File(blobFull);
+      const shaMatches = !item.blobSha256 || actualSha === item.blobSha256;
+      if (shaMatches) {
+        let changed = !item.pcSynced || !item.blobSha256 || item.integrityStatus !== 'verified';
+        if (masterKey && (!item.blobSha256 || item.mimeType === 'application/octet-stream')) {
+          const inspected = await inspectMxdFileStream(blobFull, masterKey);
+          if (inspected.mimeType !== 'application/octet-stream') {
+            item.mimeType = inspected.mimeType;
+            item.isVideo = inspected.isVideo;
+            item.originalSizeBytes = inspected.originalSizeBytes;
+            item.originalFilename = `${inspected.isVideo ? 'VID' : 'IMG'}_${dedupId.slice(0, 12)}.${inspected.ext}`;
+            changed = true;
+          }
+        }
+        if (changed) {
+          const freshDb = store.getDatabase();
+          const target = freshDb.items.find((i) => i.dedupId === dedupId);
+          if (target) {
+            target.pcSynced = true;
+            target.blobSha256 = actualSha;
+            target.encryptedSizeBytes = fs.statSync(blobFull).size;
+            target.mimeType = item.mimeType;
+            target.isVideo = item.isVideo;
+            target.originalSizeBytes = item.originalSizeBytes;
+            target.originalFilename = item.originalFilename;
+            target.integrityStatus = 'verified';
+            target.lastVerifiedAt = Date.now();
+            store.saveDatabase(freshDb);
+            return target;
+          }
+        }
+        return item;
+      }
+    }
+
+    const s3: HfS3Like = s3Override ?? createHfS3Client(db.config);
+    const bucket = db.config.hfBucket.trim();
+    const blobKey = buildHfBlobKey(db.config.hfPrefix, dedupId);
+    const thumbKey = buildHfThumbKey(db.config.hfPrefix, dedupId);
+
+    const blobResp = (await s3.send(new GetObjectCommand({ Bucket: bucket, Key: blobKey }))) as {
+      Body?: unknown;
+    };
+    await streamS3BodyToFileAtomic(blobResp.Body, blobFull);
+    didDownload = true;
+
+    const actualSha = await computeSha256File(blobFull);
+    if (item.blobSha256 && actualSha !== item.blobSha256) {
+      throw new Error('Downloaded HF blob failed SHA-256 verification.');
+    }
+
+    let inspectedMime = item.mimeType;
+    let inspectedVideo = item.isVideo;
+    let inspectedOrigSize = item.originalSizeBytes;
+    let inspectedName = item.originalFilename;
+
+    if (masterKey) {
+      const inspected = await inspectMxdFileStream(blobFull, masterKey);
+      if (inspected.mimeType !== 'application/octet-stream') {
+        inspectedMime = inspected.mimeType;
+        inspectedVideo = inspected.isVideo;
+        inspectedOrigSize = inspected.originalSizeBytes;
+        if (/^(IMG|VID)_[a-f0-9]{12}\./.test(inspectedName)) {
+          inspectedName = `${inspected.isVideo ? 'VID' : 'IMG'}_${dedupId.slice(0, 12)}.${inspected.ext}`;
+        }
+      }
+    }
+
+    let thumbSizeBytes = item.thumbSizeBytes;
+    if (!fs.existsSync(thumbFull) || fs.statSync(thumbFull).size === 0) {
+      try {
+        const thumbResp = (await s3.send(new GetObjectCommand({ Bucket: bucket, Key: thumbKey }))) as {
+          Body?: unknown;
+        };
+        await streamS3BodyToFileAtomic(thumbResp.Body, thumbFull);
+        thumbSizeBytes = fs.statSync(thumbFull).size;
+      } catch {
+        // thumbnail optional
+      }
+    } else {
+      thumbSizeBytes = fs.statSync(thumbFull).size;
+    }
+
+    const freshDb = store.getDatabase();
+    const target = freshDb.items.find((i) => i.dedupId === dedupId);
+    if (!target) throw new Error('Media item removed during download.');
+    target.pcSynced = true;
+    target.hfSynced = true;
+    target.blobSha256 = actualSha;
+    target.encryptedSizeBytes = fs.statSync(blobFull).size;
+    target.thumbSizeBytes = thumbSizeBytes;
+    target.mimeType = inspectedMime;
+    target.isVideo = inspectedVideo;
+    target.originalSizeBytes = inspectedOrigSize;
+    target.originalFilename = inspectedName;
+    target.integrityStatus = 'verified';
+    target.lastVerifiedAt = Date.now();
+    store.saveDatabase(freshDb);
+    return target;
+  })();
+
+  inFlightBlobs.set(flightKey, task);
+  try {
+    const item = await task;
+    return { item, downloaded: didDownload };
+  } finally {
+    inFlightBlobs.delete(flightKey);
+  }
+}
+
+function appendUniqueItems(store: VaultStore, newItems: MediaItem[]): number {
+  if (newItems.length === 0) return 0;
+  const freshDb = store.getDatabase();
+  const existingSet = new Set(freshDb.items.map((x) => x.dedupId.toLowerCase()));
+  let added = 0;
+  for (const item of newItems) {
+    const key = item.dedupId.toLowerCase();
+    if (!existingSet.has(key)) {
+      freshDb.items.push(item);
+      existingSet.add(key);
+      added++;
+    }
+  }
+  if (added > 0) {
+    store.saveDatabase(freshDb);
+  }
+  return added;
+}
+
+/**
+ * Fast Phase 1: Lists HF Bucket and downloads ONLY tiny `.thumb.mxd` previews for unindexed
+ * dedupIds so all photos/videos appear on the PC gallery in seconds (~13 MB vs ~3 GB).
+ * Existing or trashed dedupIds are strictly skipped (zero duplicate downloads).
+ */
+export async function indexThumbnailsFromHF(
+  store: VaultStore,
+  s3Override?: HfS3Like
+): Promise<{
+  totalRemote: number;
+  indexed: number;
+  skippedExisting: number;
   errors: string[];
 }> {
   const db = store.getDatabase();
-  createHfS3Client(db.config);
+  const s3: HfS3Like = s3Override ?? createHfS3Client(db.config);
+  const bucket = db.config.hfBucket.trim();
+  const masterKey = store.isUnlocked() ? store.getMasterKey() : null;
 
-  let restored = 0;
+  setPullStatus(store, {
+    running: true,
+    phase: 'indexing',
+    message: 'Listing Hugging Face bucket…',
+    errors: [],
+  });
+
+  const remoteEntries = await listHfBucketEntries(s3, bucket, db.config.hfPrefix);
+  const knownIds = new Set(store.getDatabase().items.map((i) => i.dedupId.toLowerCase()));
+  const unindexed = remoteEntries.filter((e) => !knownIds.has(e.dedupId));
+  const skippedExisting = remoteEntries.length - unindexed.length;
+
+  setPullStatus(store, {
+    totalRemote: remoteEntries.length,
+    indexed: 0,
+    skippedExisting,
+    message:
+      unindexed.length > 0
+        ? `Indexing ${unindexed.length} new thumbnails from Hugging Face…`
+        : 'All Hugging Face items are already indexed.',
+  });
+
+  let indexed = 0;
   const errors: string[] = [];
+  const pendingItems: MediaItem[] = [];
+  const THUMB_CONCURRENCY = 16;
+  const SAVE_EVERY = 48;
 
-  for (const item of db.items) {
-    const blobFull = store.blobPathFor(item.dedupId);
-    let needsRestore = !fs.existsSync(blobFull);
-    if (!needsRestore && item.blobSha256) {
-      const sha = await computeSha256File(blobFull);
-      if (sha !== item.blobSha256) needsRestore = true;
-    }
+  for (let i = 0; i < unindexed.length; i += THUMB_CONCURRENCY) {
+    const batch = unindexed.slice(i, i + THUMB_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map(async (entry): Promise<MediaItem | null> => {
+        try {
+          const thumbFull = store.thumbPathFor(entry.dedupId);
+          if (entry.thumbKey && (!fs.existsSync(thumbFull) || fs.statSync(thumbFull).size === 0)) {
+            const thumbResp = (await s3.send(
+              new GetObjectCommand({ Bucket: bucket, Key: entry.thumbKey })
+            )) as { Body?: unknown };
+            await streamS3BodyToFileAtomic(thumbResp.Body, thumbFull);
+          }
 
-    if (needsRestore) {
-      try {
-        await restoreBlobFromHF(store, item.dedupId);
-        restored++;
-      } catch (err) {
-        errors.push(
-          `${item.originalFilename}: ${err instanceof Error ? err.message : 'Restore failed'}`
-        );
+          // Verify MXD1 thumb decrypts with this vault's Master Key (prevents broken/mismatched entries)
+          if (masterKey && fs.existsSync(thumbFull)) {
+            await inspectMxdFileStream(thumbFull, masterKey);
+          }
+
+          const blobFull = store.blobPathFor(entry.dedupId);
+          const hasLocalBlob = fs.existsSync(blobFull) && fs.statSync(blobFull).size >= 32;
+          let mimeType = 'image/jpeg';
+          let ext = 'jpg';
+          let isVideo = false;
+          let originalSizeBytes = Math.max(0, entry.blobSize - 32);
+          let encryptedSizeBytes = entry.blobSize;
+          let blobSha256 = '';
+
+          if (hasLocalBlob) {
+            encryptedSizeBytes = fs.statSync(blobFull).size;
+            blobSha256 = await computeSha256File(blobFull);
+            if (masterKey) {
+              const inspected = await inspectMxdFileStream(blobFull, masterKey);
+              mimeType = inspected.mimeType;
+              ext = inspected.ext;
+              isVideo = inspected.isVideo;
+              originalSizeBytes = inspected.originalSizeBytes;
+            }
+          }
+
+          const thumbSizeBytes = fs.existsSync(thumbFull) ? fs.statSync(thumbFull).size : 0;
+          const now = Date.now();
+
+          return {
+            uuid: crypto.randomUUID(),
+            originalFilename: `${isVideo ? 'VID' : 'IMG'}_${entry.dedupId.slice(0, 12)}.${ext}`,
+            mimeType,
+            captureTimestamp: entry.lastModifiedMs || now,
+            importedAt: now,
+            originalSizeBytes,
+            encryptedSizeBytes,
+            thumbSizeBytes,
+            dedupId: entry.dedupId,
+            blobSha256,
+            isVideo,
+            durationMs: 0,
+            width: 0,
+            height: 0,
+            phoneSynced: true,
+            pcSynced: hasLocalBlob,
+            hfSynced: true,
+            githubSynced: false,
+            favorite: false,
+            albums: [],
+            aiTags: [],
+            trashedAt: null,
+            purgeAt: null,
+            integrityStatus: hasLocalBlob ? 'verified' : 'unverified',
+            lastVerifiedAt: hasLocalBlob ? now : null,
+          };
+        } catch (err) {
+          errors.push(
+            `${entry.dedupId.slice(0, 12)}: ${err instanceof Error ? err.message : 'Thumbnail index failed'}`
+          );
+          return null;
+        }
+      })
+    );
+
+    for (const item of results) {
+      if (item) {
+        pendingItems.push(item);
+        indexed++;
       }
     }
+
+    if (pendingItems.length >= SAVE_EVERY) {
+      appendUniqueItems(store, pendingItems);
+      pendingItems.length = 0;
+    }
+
+    setPullStatus(store, {
+      indexed,
+      errors: errors.slice(0, 20),
+      message: `Indexed ${indexed}/${unindexed.length} thumbnails from Hugging Face…`,
+    });
   }
 
-  return { restored, errors };
+  if (pendingItems.length > 0) {
+    appendUniqueItems(store, pendingItems);
+  }
+
+  return { totalRemote: remoteEntries.length, indexed, skippedExisting, errors };
+}
+
+/**
+ * Background Phase 2: Downloads remaining full-res `.mxd` blobs onto D:\MAXXENDATA\blobs\.
+ * Uses ensureBlobLocal (singleflight + SHA/disk check) so existing files are never re-downloaded.
+ */
+export async function cacheMissingBlobsInBackground(
+  store: VaultStore,
+  s3Override?: HfS3Like
+): Promise<{
+  cached: number;
+  skippedExisting: number;
+  errors: string[];
+}> {
+  const db = store.getDatabase();
+  const s3: HfS3Like = s3Override ?? createHfS3Client(db.config);
+  const candidates = db.items.filter((i) => i.trashedAt === null);
+
+  let cached = 0;
+  let skippedExisting = 0;
+  const errors: string[] = [];
+
+  setPullStatus(store, {
+    running: true,
+    phase: 'caching',
+    cachedBlobs: 0,
+    message: `Caching originals to D:\\ (${candidates.length} total)…`,
+  });
+
+  const BLOB_CONCURRENCY = 6;
+  for (let i = 0; i < candidates.length; i += BLOB_CONCURRENCY) {
+    const batch = candidates.slice(i, i + BLOB_CONCURRENCY);
+    await Promise.all(
+      batch.map(async (item) => {
+        try {
+          const res = await ensureBlobLocal(store, item.dedupId, s3);
+          if (res.downloaded) {
+            cached++;
+          } else {
+            skippedExisting++;
+          }
+        } catch (err) {
+          errors.push(
+            `${item.originalFilename}: ${err instanceof Error ? err.message : 'Cache failed'}`
+          );
+        }
+      })
+    );
+
+    setPullStatus(store, {
+      cachedBlobs: cached,
+      skippedExisting,
+      errors: errors.slice(0, 20),
+      message: `Cached ${cached} new • ${skippedExisting} already on D:\\ (${i + batch.length}/${candidates.length})`,
+    });
+  }
+
+  return { cached, skippedExisting, errors };
+}
+
+/**
+ * Starts non-blocking 2-phase HF pull (singleflight per vault root):
+ * Awaits fast Phase 1 (thumbnails-first, ~5-10s) so the caller immediately sees all items,
+ * then runs Phase 2 (full-res D:\ caching) in the background without blocking HTTP.
+ */
+export async function startThumbnailsFirstHfPull(
+  store: VaultStore,
+  s3Override?: HfS3Like
+): Promise<{
+  indexed: number;
+  totalRemote: number;
+  skippedExisting: number;
+  backgroundRunning: boolean;
+  status: HfPullStatus;
+}> {
+  const existingJob = activePullJobs.get(store.rootDir);
+  if (existingJob) {
+    const status = getHfPullStatus(store);
+    return {
+      indexed: status.indexed,
+      totalRemote: status.totalRemote,
+      skippedExisting: status.skippedExisting,
+      backgroundRunning: true,
+      status,
+    };
+  }
+
+  const indexResult = await indexThumbnailsFromHF(store, s3Override);
+
+  const bgJob = (async () => {
+    try {
+      const cacheRes = await cacheMissingBlobsInBackground(store, s3Override);
+      const allErrors = [...indexResult.errors, ...cacheRes.errors].slice(0, 20);
+      setPullStatus(store, {
+        running: false,
+        phase: 'idle',
+        totalRemote: indexResult.totalRemote,
+        indexed: indexResult.indexed,
+        cachedBlobs: cacheRes.cached,
+        skippedExisting: cacheRes.skippedExisting,
+        errors: allErrors,
+        message:
+          allErrors.length > 0
+            ? `Synced with ${allErrors.length} error(s): ${allErrors[0]}`
+            : `Synced ${indexResult.totalRemote} item(s) • ${cacheRes.cached} newly cached, ${cacheRes.skippedExisting} already on D:\\`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Background HF cache failed';
+      setPullStatus(store, {
+        running: false,
+        phase: 'idle',
+        errors: [msg],
+        message: msg,
+      });
+    } finally {
+      activePullJobs.delete(store.rootDir);
+    }
+  })();
+
+  activePullJobs.set(store.rootDir, bgJob);
+
+  return {
+    indexed: indexResult.indexed,
+    totalRemote: indexResult.totalRemote,
+    skippedExisting: indexResult.skippedExisting,
+    backgroundRunning: true,
+    status: getHfPullStatus(store),
+  };
+}
+
+export function triggerAutoHfDiscovery(store: VaultStore): void {
+  const db = store.getDatabase();
+  const hasHf = Boolean(db.config.hfBucket && db.config.hfAccessKey && db.config.hfSecretKey);
+  if (!hasHf || !store.isUnlocked() || activePullJobs.has(store.rootDir)) return;
+  startThumbnailsFirstHfPull(store).catch(() => {});
+}
+
+export async function restoreMissingFromHF(
+  store: VaultStore,
+  s3Override?: HfS3Like
+): Promise<{
+  restored: number;
+  discovered: number;
+  skippedExisting: number;
+  errors: string[];
+}> {
+  const indexRes = await indexThumbnailsFromHF(store, s3Override);
+  const cacheRes = await cacheMissingBlobsInBackground(store, s3Override);
+  const errors = [...indexRes.errors, ...cacheRes.errors];
+  setPullStatus(store, {
+    running: false,
+    phase: 'idle',
+    totalRemote: indexRes.totalRemote,
+    indexed: indexRes.indexed,
+    cachedBlobs: cacheRes.cached,
+    skippedExisting: cacheRes.skippedExisting,
+    errors: errors.slice(0, 20),
+    message: `Restored ${cacheRes.cached} blob(s), ${cacheRes.skippedExisting} already on D:\\`,
+  });
+
+  return {
+    restored: indexRes.indexed > 0 ? Math.max(indexRes.indexed, cacheRes.cached) : cacheRes.cached,
+    discovered: indexRes.indexed,
+    skippedExisting: cacheRes.skippedExisting,
+    errors,
+  };
 }
 
 function buildGitHubContentsUrl(cfg: VaultConfig): string {

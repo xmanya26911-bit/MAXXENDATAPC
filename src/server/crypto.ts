@@ -125,3 +125,148 @@ export async function computeSha256File(filePath: string): Promise<string> {
     stream.on('error', reject);
   });
 }
+
+export interface SniffedMediaInfo {
+  mimeType: string;
+  ext: string;
+  isVideo: boolean;
+}
+
+/**
+ * Identifies photo/video container format from decrypted magic bytes so blobs
+ * discovered in Hugging Face Storage Buckets without a manifest get valid types.
+ */
+export function sniffMediaHeader(headerBytes: Buffer): SniffedMediaInfo {
+  if (headerBytes.length >= 3 && headerBytes[0] === 0xff && headerBytes[1] === 0xd8 && headerBytes[2] === 0xff) {
+    return { mimeType: 'image/jpeg', ext: 'jpg', isVideo: false };
+  }
+  if (
+    headerBytes.length >= 8 &&
+    headerBytes[0] === 0x89 &&
+    headerBytes[1] === 0x50 &&
+    headerBytes[2] === 0x4e &&
+    headerBytes[3] === 0x47
+  ) {
+    return { mimeType: 'image/png', ext: 'png', isVideo: false };
+  }
+  if (
+    headerBytes.length >= 6 &&
+    (headerBytes.subarray(0, 6).toString('ascii') === 'GIF87a' ||
+      headerBytes.subarray(0, 6).toString('ascii') === 'GIF89a')
+  ) {
+    return { mimeType: 'image/gif', ext: 'gif', isVideo: false };
+  }
+  if (
+    headerBytes.length >= 12 &&
+    headerBytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    headerBytes.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { mimeType: 'image/webp', ext: 'webp', isVideo: false };
+  }
+  if (headerBytes.length >= 12 && headerBytes.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brandWindow = headerBytes.subarray(8, Math.min(headerBytes.length, 32)).toString('ascii');
+    if (/(heic|heix|hevc|hevx|mif1|msf1)/i.test(brandWindow)) {
+      return { mimeType: 'image/heic', ext: 'heic', isVideo: false };
+    }
+    if (/avif/i.test(brandWindow)) {
+      return { mimeType: 'image/avif', ext: 'avif', isVideo: false };
+    }
+    if (/qt\s\s/i.test(brandWindow)) {
+      return { mimeType: 'video/quicktime', ext: 'mov', isVideo: true };
+    }
+    return { mimeType: 'video/mp4', ext: 'mp4', isVideo: true };
+  }
+  if (
+    headerBytes.length >= 4 &&
+    headerBytes[0] === 0x1a &&
+    headerBytes[1] === 0x45 &&
+    headerBytes[2] === 0xdf &&
+    headerBytes[3] === 0xa3
+  ) {
+    return { mimeType: 'video/webm', ext: 'webm', isVideo: true };
+  }
+  return { mimeType: 'application/octet-stream', ext: 'bin', isVideo: false };
+}
+
+/**
+ * Streams an MXD1 file through AES-256-GCM verification in constant memory (~64 KB),
+ * returning plaintext byte size and sniffed media info without buffering large videos.
+ */
+export async function inspectMxdFileStream(
+  mxdPath: string,
+  masterKey: Buffer
+): Promise<SniffedMediaInfo & { originalSizeBytes: number }> {
+  const minLength = MXD_MAGIC.length + MXD_IV_BYTES + MXD_TAG_BYTES;
+  const stat = fs.statSync(mxdPath);
+  if (stat.size < minLength) {
+    throw new Error('Encrypted .mxd payload is truncated or corrupted.');
+  }
+
+  const headerBuf = Buffer.alloc(minLength);
+  const fd = fs.openSync(mxdPath, 'r');
+  try {
+    const bytesRead = fs.readSync(fd, headerBuf, 0, minLength, 0);
+    if (bytesRead < minLength) {
+      throw new Error('Failed to read MXD1 header.');
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+
+  if (!headerBuf.subarray(0, MXD_MAGIC.length).equals(MXD_MAGIC)) {
+    throw new Error('Invalid .mxd magic header (expected MXD1).');
+  }
+
+  const iv = headerBuf.subarray(MXD_MAGIC.length, MXD_MAGIC.length + MXD_IV_BYTES);
+  const tag = headerBuf.subarray(MXD_MAGIC.length + MXD_IV_BYTES, minLength);
+
+  const decipher = crypto.createDecipheriv('aes-256-gcm', masterKey, iv);
+  decipher.setAuthTag(tag);
+
+  let originalSizeBytes = 0;
+  const sniffChunks: Buffer[] = [];
+  let sniffCollected = 0;
+
+  await new Promise<void>((resolve, reject) => {
+    const stream = fs.createReadStream(mxdPath, { start: minLength, highWaterMark: 64 * 1024 });
+    stream.on('data', (chunk: Buffer | string) => {
+      try {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const plain = decipher.update(buf);
+        if (plain.length > 0) {
+          originalSizeBytes += plain.length;
+          if (sniffCollected < 64) {
+            const slice = plain.subarray(0, 64 - sniffCollected);
+            sniffChunks.push(slice);
+            sniffCollected += slice.length;
+          }
+        }
+      } catch (err) {
+        stream.destroy(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+    stream.on('end', () => {
+      try {
+        const finalPlain = decipher.final();
+        if (finalPlain.length > 0) {
+          originalSizeBytes += finalPlain.length;
+          if (sniffCollected < 64) {
+            const slice = finalPlain.subarray(0, 64 - sniffCollected);
+            sniffChunks.push(slice);
+            sniffCollected += slice.length;
+          }
+        }
+        resolve();
+      } catch (err) {
+        reject(err);
+      }
+    });
+    stream.on('error', reject);
+  });
+
+  const mediaInfo = sniffMediaHeader(Buffer.concat(sniffChunks));
+  return {
+    ...mediaInfo,
+    originalSizeBytes,
+  };
+}

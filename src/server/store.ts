@@ -31,7 +31,7 @@ export const SERVER_VERSION = '2.0.0-mxd1';
 const DEFAULT_CONFIG: VaultConfig = {
   autoLockMinutes: 30,
   pcToken: '',
-  hfEndpoint: 'https://s3.huggingface.co',
+  hfEndpoint: 'https://s3.hf.co',
   hfBucket: '',
   hfPrefix: 'maxxendata',
   hfRegion: 'us-east-1',

@@ -14,13 +14,22 @@ import {
   decryptMxdBuffer,
   deriveMasterKey,
   encryptMxdBuffer,
+  inspectMxdFileStream,
+  sniffMediaHeader,
   verifyMasterKeyHex,
 } from './crypto';
 import { resolveVaultRootDir, safeResolveInside } from './paths';
 import { VaultStore } from './store';
 import { handleAndroidChunkUpload, ingestWebPlaintext } from './ingest';
 import { runBitRotScrubber } from './scrubber';
-import { buildHfBlobKey, buildHfThumbKey } from './sync';
+import {
+  buildHfBlobKey,
+  buildHfThumbKey,
+  ensureBlobLocal,
+  indexThumbnailsFromHF,
+  restoreMissingFromHF,
+  type HfS3Like,
+} from './sync';
 
 test('resolveVaultRootDir enforces D:\\MAXXENDATA on Windows and sandbox on Linux', () => {
   const winD = resolveVaultRootDir(undefined, 'win32', true, 'C:\\app');
@@ -161,6 +170,199 @@ test('Android chunked upload assembly, SHA-256 verification, web dedup, and Bit-
 
     const corrupted = await runBitRotScrubber(store);
     assert.equal(corrupted.corruptedCount, 1);
+  } finally {
+    fs.rmSync(tmpVault, { recursive: true, force: true });
+  }
+});
+
+test('inspectMxdFileStream sniffs JPEG and MP4 headers and rejects wrong key', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mxd-inspect-test-'));
+  try {
+    const key = crypto.randomBytes(32);
+    const wrongKey = crypto.randomBytes(32);
+
+    const fakeJpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), crypto.randomBytes(128)]);
+    const fakeMp4 = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18]),
+      Buffer.from('ftypisom', 'ascii'),
+      crypto.randomBytes(128),
+    ]);
+
+    const jpegMxd = path.join(tmpDir, 'photo.mxd');
+    const mp4Mxd = path.join(tmpDir, 'video.mxd');
+    fs.writeFileSync(jpegMxd, encryptMxdBuffer(fakeJpeg, key));
+    fs.writeFileSync(mp4Mxd, encryptMxdBuffer(fakeMp4, key));
+
+    assert.equal(sniffMediaHeader(fakeJpeg).mimeType, 'image/jpeg');
+    assert.equal(sniffMediaHeader(fakeMp4).mimeType, 'video/mp4');
+
+    const jpegInfo = await inspectMxdFileStream(jpegMxd, key);
+    assert.equal(jpegInfo.mimeType, 'image/jpeg');
+    assert.equal(jpegInfo.isVideo, false);
+    assert.equal(jpegInfo.originalSizeBytes, fakeJpeg.length);
+
+    const mp4Info = await inspectMxdFileStream(mp4Mxd, key);
+    assert.equal(mp4Info.mimeType, 'video/mp4');
+    assert.equal(mp4Info.isVideo, true);
+    assert.equal(mp4Info.originalSizeBytes, fakeMp4.length);
+
+    await assert.rejects(() => inspectMxdFileStream(jpegMxd, wrongKey));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('restoreMissingFromHF discovers unindexed remote HF Bucket blobs and thumbs when vault.json is empty', async () => {
+  const tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), 'mxd-hf-discover-'));
+  try {
+    const store = new VaultStore(tmpVault);
+    store.setupVault('shared-passphrase');
+    const key = store.getMasterKey();
+
+    const db = store.getDatabase();
+    db.config.hfBucket = 'MAXXENDATA';
+    db.config.hfPrefix = 'maxxendata';
+    db.config.hfAccessKey = 'HFAK_TEST';
+    db.config.hfSecretKey = 'SECRET_TEST';
+    store.saveDatabase(db);
+
+    const photoPlain = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe1]), crypto.randomBytes(256)]);
+    const dedupId = computeDedupIdBuffer(key, photoPlain);
+    const blobMxd = encryptMxdBuffer(photoPlain, key);
+    const thumbMxd = encryptMxdBuffer(photoPlain.subarray(0, 64), key);
+
+    const blobKey = buildHfBlobKey('maxxendata', dedupId);
+    const thumbKey = buildHfThumbKey('maxxendata', dedupId);
+
+    const mockS3: HfS3Like = {
+      async send(cmd: unknown) {
+        const c = cmd as { constructor: { name: string }; input?: { Key?: string } };
+        if (c.constructor.name === 'ListObjectsV2Command') {
+          return {
+            IsTruncated: false,
+            Contents: [
+              { Key: blobKey, Size: blobMxd.length, LastModified: new Date('2026-12-01T10:00:00Z') },
+              { Key: thumbKey, Size: thumbMxd.length, LastModified: new Date('2026-12-01T10:00:00Z') },
+            ],
+          };
+        }
+        if (c.constructor.name === 'GetObjectCommand') {
+          if (c.input?.Key === blobKey) return { Body: blobMxd };
+          if (c.input?.Key === thumbKey) return { Body: thumbMxd };
+        }
+        throw new Error(`Unexpected S3 command: ${c.constructor.name}`);
+      },
+    };
+
+    const res = await restoreMissingFromHF(store, mockS3);
+    assert.equal(res.errors.length, 0);
+    assert.equal(res.discovered, 1);
+    assert.equal(res.restored, 1);
+
+    const updatedDb = store.getDatabase();
+    assert.equal(updatedDb.items.length, 1);
+    assert.equal(updatedDb.items[0].dedupId, dedupId);
+    assert.equal(updatedDb.items[0].mimeType, 'image/jpeg');
+    assert.equal(updatedDb.items[0].pcSynced, true);
+    assert.equal(updatedDb.items[0].hfSynced, true);
+    assert.equal(fs.existsSync(store.blobPathFor(dedupId)), true);
+    assert.equal(fs.existsSync(store.thumbPathFor(dedupId)), true);
+  } finally {
+    fs.rmSync(tmpVault, { recursive: true, force: true });
+  }
+});
+
+test('thumbnails-first indexing, singleflight ensureBlobLocal, and repeat sync perform zero duplicate downloads', async () => {
+  const tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), 'mxd-hf-dedup-'));
+  try {
+    const store = new VaultStore(tmpVault);
+    store.setupVault('shared-passphrase');
+    const key = store.getMasterKey();
+
+    const db = store.getDatabase();
+    db.config.hfBucket = 'MAXXENDATA';
+    db.config.hfPrefix = 'maxxendata';
+    db.config.hfAccessKey = 'HFAK_TEST';
+    db.config.hfSecretKey = 'SECRET_TEST';
+    store.saveDatabase(db);
+
+    const videoPlain = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18]),
+      Buffer.from('ftypisom', 'ascii'),
+      crypto.randomBytes(512),
+    ]);
+    const thumbPlain = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), crypto.randomBytes(64)]);
+    const dedupId = computeDedupIdBuffer(key, videoPlain);
+    const blobMxd = encryptMxdBuffer(videoPlain, key);
+    const thumbMxd = encryptMxdBuffer(thumbPlain, key);
+
+    const blobKey = buildHfBlobKey('maxxendata', dedupId);
+    const thumbKey = buildHfThumbKey('maxxendata', dedupId);
+
+    let blobGetCount = 0;
+    let thumbGetCount = 0;
+
+    const mockS3: HfS3Like = {
+      async send(cmd: unknown) {
+        const c = cmd as { constructor: { name: string }; input?: { Key?: string } };
+        if (c.constructor.name === 'ListObjectsV2Command') {
+          return {
+            IsTruncated: false,
+            Contents: [
+              { Key: blobKey, Size: blobMxd.length, LastModified: new Date('2026-12-01T10:00:00Z') },
+              { Key: thumbKey, Size: thumbMxd.length, LastModified: new Date('2026-12-01T10:00:00Z') },
+            ],
+          };
+        }
+        if (c.constructor.name === 'GetObjectCommand') {
+          if (c.input?.Key === blobKey) {
+            blobGetCount++;
+            await new Promise((r) => setTimeout(r, 25));
+            return { Body: blobMxd };
+          }
+          if (c.input?.Key === thumbKey) {
+            thumbGetCount++;
+            return { Body: thumbMxd };
+          }
+        }
+        throw new Error(`Unexpected S3 command: ${c.constructor.name}`);
+      },
+    };
+
+    // 1. Thumbnails-first index fetches ONLY the thumb (0 blob GETs)
+    const idx1 = await indexThumbnailsFromHF(store, mockS3);
+    assert.equal(idx1.errors.length, 0);
+    assert.equal(idx1.indexed, 1);
+    assert.equal(thumbGetCount, 1);
+    assert.equal(blobGetCount, 0);
+    assert.equal(store.getDatabase().items[0].pcSynced, false);
+
+    // 2. Concurrent singleflight ensureBlobLocal calls (3 callers at once) issue ONLY 1 S3 GET
+    const concurrent = await Promise.all([
+      ensureBlobLocal(store, dedupId, mockS3),
+      ensureBlobLocal(store, dedupId, mockS3),
+      ensureBlobLocal(store, dedupId, mockS3),
+    ]);
+    assert.equal(blobGetCount, 1);
+    assert.equal(concurrent.filter((r) => r.downloaded).length, 1);
+    assert.equal(store.getDatabase().items[0].mimeType, 'video/mp4');
+    assert.equal(store.getDatabase().items[0].isVideo, true);
+    assert.equal(store.getDatabase().items[0].pcSynced, true);
+
+    // 3. Repeat restoreMissingFromHF skips already-cached item (0 extra GETs)
+    const repeat = await restoreMissingFromHF(store, mockS3);
+    assert.equal(repeat.errors.length, 0);
+    assert.equal(repeat.discovered, 0);
+    assert.equal(repeat.skippedExisting, 1);
+    assert.equal(blobGetCount, 1);
+    assert.equal(thumbGetCount, 1);
+
+    // 4. Trashed item is never re-imported by indexThumbnailsFromHF
+    store.moveItemToTrash(dedupId);
+    const idxAfterTrash = await indexThumbnailsFromHF(store, mockS3);
+    assert.equal(idxAfterTrash.indexed, 0);
+    assert.equal(idxAfterTrash.skippedExisting, 1);
+    assert.equal(thumbGetCount, 1);
   } finally {
     fs.rmSync(tmpVault, { recursive: true, force: true });
   }

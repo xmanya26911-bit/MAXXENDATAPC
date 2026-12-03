@@ -14,11 +14,14 @@ import { sanitizeIdentifier } from './src/server/paths';
 import { runBitRotScrubber } from './src/server/scrubber';
 import { SERVER_VERSION, VaultStore, writeBufferAtomic } from './src/server/store';
 import {
+  ensureBlobLocal,
+  getHfPullStatus,
   restoreBlobFromHF,
   restoreIndexFromGitHubLedger,
-  restoreMissingFromHF,
+  startThumbnailsFirstHfPull,
   syncAllPendingToHF,
   syncEncryptedLedgerWithGitHub,
+  triggerAutoHfDiscovery,
 } from './src/server/sync';
 import type { VaultConfig, VaultPairingPayload } from './src/types/vault';
 
@@ -288,6 +291,7 @@ app.post('/api/auth/unlock', (req: Request, res: Response) => {
     }
     const { sessionToken } = store.unlock(passphrase);
     store.purgeExpiredTrash();
+    triggerAutoHfDiscovery(store);
     res.json({
       sessionToken,
       health: store.getHealth(),
@@ -365,7 +369,7 @@ app.put('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) =
       db.config.pcToken = body.pcToken.trim();
     }
     if (typeof body.hfEndpoint === 'string') {
-      db.config.hfEndpoint = body.hfEndpoint.trim() || 'https://s3.huggingface.co';
+      db.config.hfEndpoint = body.hfEndpoint.trim() || 'https://s3.hf.co';
     }
     if (typeof body.hfBucket === 'string') db.config.hfBucket = body.hfBucket.trim();
     if (typeof body.hfPrefix === 'string') db.config.hfPrefix = body.hfPrefix.trim();
@@ -386,6 +390,7 @@ app.put('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) =
     }
 
     store.saveDatabase(db);
+    triggerAutoHfDiscovery(store);
     res.json({ ok: true, health: store.getHealth() });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid settings.' });
@@ -485,12 +490,12 @@ app.get('/api/media/:dedupId/thumb', requireBrowserUnlocked, (req: Request, res:
   }
 });
 
-app.get('/api/media/:dedupId/stream', requireBrowserUnlocked, (req: Request, res: Response) => {
+app.get('/api/media/:dedupId/stream', requireBrowserUnlocked, async (req: Request, res: Response) => {
   try {
     const masterKey = store.getMasterKey();
     const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
     const db = store.getDatabase();
-    const item = db.items.find((i) => i.dedupId === dedupId);
+    let item = db.items.find((i) => i.dedupId === dedupId);
     if (!item) {
       res.status(404).json({ error: 'Media item not found.' });
       return;
@@ -498,8 +503,13 @@ app.get('/api/media/:dedupId/stream', requireBrowserUnlocked, (req: Request, res
 
     const blobFull = store.blobPathFor(dedupId);
     if (!fs.existsSync(blobFull)) {
-      res.status(404).json({ error: 'Encrypted blob missing on disk.' });
-      return;
+      if (item.hfSynced) {
+        const ensured = await ensureBlobLocal(store, dedupId);
+        item = ensured.item;
+      } else {
+        res.status(404).json({ error: 'Encrypted blob missing on disk.' });
+        return;
+      }
     }
 
     const encrypted = fs.readFileSync(blobFull);
@@ -668,10 +678,28 @@ app.post('/api/sync/hf', requireBrowserUnlocked, async (_req: Request, res: Resp
   }
 });
 
-app.post('/api/sync/hf/restore', requireBrowserUnlocked, async (_req: Request, res: Response) => {
+app.get('/api/sync/hf/status', requireBrowserUnlocked, (_req: Request, res: Response) => {
+  res.json({
+    status: getHfPullStatus(store),
+    health: store.getHealth(),
+  });
+});
+
+app.post('/api/sync/hf/restore', requireBrowserUnlocked, async (req: Request, res: Response) => {
+  req.setTimeout(10 * 60 * 1000);
+  res.setTimeout(10 * 60 * 1000);
   try {
-    const result = await restoreMissingFromHF(store);
-    res.json({ ...result, health: store.getHealth() });
+    const result = await startThumbnailsFirstHfPull(store);
+    res.json({
+      restored: result.indexed,
+      indexed: result.indexed,
+      totalRemote: result.totalRemote,
+      skippedExisting: result.skippedExisting,
+      backgroundRunning: result.backgroundRunning,
+      status: result.status,
+      errors: result.status.errors,
+      health: store.getHealth(),
+    });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'HF Bucket restore failed.' });
   }

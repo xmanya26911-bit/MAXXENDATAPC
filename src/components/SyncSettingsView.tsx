@@ -40,7 +40,7 @@ export function SyncSettingsView({
   const [autoLockMinutes, setAutoLockMinutes] = useState(30);
   const [pcToken, setPcToken] = useState('');
 
-  const [hfEndpoint, setHfEndpoint] = useState('https://s3.huggingface.co');
+  const [hfEndpoint, setHfEndpoint] = useState('https://s3.hf.co');
   const [hfBucket, setHfBucket] = useState('');
   const [hfPrefix, setHfPrefix] = useState('maxxendata');
   const [hfRegion, setHfRegion] = useState('us-east-1');
@@ -63,7 +63,7 @@ export function SyncSettingsView({
       .then((res) => {
         setAutoLockMinutes(res.config.autoLockMinutes);
         setPcToken(res.config.pcToken);
-        setHfEndpoint(res.config.hfEndpoint || 'https://s3.huggingface.co');
+        setHfEndpoint(res.config.hfEndpoint || 'https://s3.hf.co');
         setHfBucket(res.config.hfBucket);
         setHfPrefix(res.config.hfPrefix || 'maxxendata');
         setHfRegion(res.config.hfRegion || 'us-east-1');
@@ -270,7 +270,7 @@ export function SyncSettingsView({
                     type="url"
                     value={hfEndpoint}
                     onChange={(e) => setHfEndpoint(e.target.value)}
-                    placeholder="https://s3.huggingface.co"
+                    placeholder="https://<namespace>.s3.hf.co"
                     className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
                   />
                 </div>
@@ -334,7 +334,7 @@ export function SyncSettingsView({
                 onClick={() =>
                   runAction('hf-restore', async () => {
                     const res = await restoreFromHF();
-                    return `Restored ${res.restored} missing/corrupted files from HF Bucket.${res.errors.length ? ` (${res.errors.length} errors)` : ''}`;
+                    return `Indexed ${res.indexed ?? res.restored} items (${res.skippedExisting ?? 0} already indexed). Full originals caching to D:\\ in background.${res.errors.length ? ` (${res.errors.length} errors)` : ''}`;
                   })
                 }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-[#24242D] disabled:opacity-50 cursor-pointer"

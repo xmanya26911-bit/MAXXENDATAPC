@@ -231,8 +231,32 @@ export async function syncPendingToHF(): Promise<{
   return apiFetch('/api/sync/hf', { method: 'POST' });
 }
 
+export interface HfPullStatus {
+  running: boolean;
+  phase: 'idle' | 'indexing' | 'caching';
+  totalRemote: number;
+  indexed: number;
+  cachedBlobs: number;
+  skippedExisting: number;
+  errors: string[];
+  message: string;
+  updatedAt: number;
+}
+
+export async function fetchHfSyncStatus(): Promise<{
+  status: HfPullStatus;
+  health: VaultHealth;
+}> {
+  return apiFetch('/api/sync/hf/status');
+}
+
 export async function restoreFromHF(): Promise<{
   restored: number;
+  indexed?: number;
+  totalRemote?: number;
+  skippedExisting?: number;
+  backgroundRunning?: boolean;
+  status?: HfPullStatus;
   errors: string[];
   health: VaultHealth;
 }> {

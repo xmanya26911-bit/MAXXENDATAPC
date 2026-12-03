@@ -14,14 +14,17 @@ import {
 } from 'lucide-react';
 import {
   fetchAuthStatus,
+  fetchHfSyncStatus,
   fetchTimeline,
   getSessionToken,
   importSampleMedia,
   lockVault,
   purgeMediaPermanently,
+  restoreFromHF,
   setSessionToken,
   updateMediaItem,
   uploadFileWeb,
+  type HfPullStatus,
 } from './api/vaultClient';
 import { AlbumsView } from './components/AlbumsView';
 import { GalleryTimeline } from './components/GalleryTimeline';
@@ -54,6 +57,8 @@ export default function App() {
   const [uploadProgress, setUploadProgress] = useState<{ filename: string; pct: number } | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [importingSamples, setImportingSamples] = useState(false);
+  const [restoringHf, setRestoringHf] = useState(false);
+  const [hfSyncStatus, setHfSyncStatus] = useState<HfPullStatus | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
   const [linkedFolderName, setLinkedFolderName] = useState<string | null>(null);
@@ -103,6 +108,38 @@ export default function App() {
       refreshVaultData();
     }
   }, [health?.unlocked, hasSession, refreshVaultData]);
+
+  useEffect(() => {
+    if (!health?.unlocked || !hasSession || !health.hfConfigured) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let wasRunning = false;
+
+    const poll = async () => {
+      try {
+        const res = await fetchHfSyncStatus();
+        if (!active) return;
+        setHfSyncStatus(res.status);
+        setHealth(res.health);
+        if (res.status.running) {
+          wasRunning = true;
+          await refreshVaultData();
+          timer = setTimeout(poll, 2000);
+        } else if (wasRunning) {
+          wasRunning = false;
+          await refreshVaultData();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    };
+
+    poll();
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [health?.unlocked, hasSession, health?.hfConfigured, restoringHf, refreshVaultData]);
 
   async function handleAuthenticated(newHealth: VaultHealth) {
     setHasSession(Boolean(getSessionToken()));
@@ -242,6 +279,24 @@ export default function App() {
       showNotice('err', err instanceof Error ? err.message : 'Failed to import sample photos.');
     } finally {
       setImportingSamples(false);
+    }
+  }
+
+  async function handleRestoreFromHf() {
+    setRestoringHf(true);
+    try {
+      const res = await restoreFromHF();
+      if (res.status) setHfSyncStatus(res.status);
+      await refreshVaultData();
+      const errSuffix = res.errors.length ? ` (${res.errors.length} error(s) — check Sync Settings)` : '';
+      showNotice(
+        'ok',
+        `Indexed ${res.indexed ?? res.restored} thumbnail(s) from HF Bucket (${res.skippedExisting ?? 0} already indexed). Caching originals to D:\\ in background.${errSuffix}`
+      );
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to pull from Hugging Face Bucket.');
+    } finally {
+      setRestoringHf(false);
     }
   }
 
@@ -480,6 +535,51 @@ export default function App() {
           </div>
         )}
 
+        {hfSyncStatus?.running && (
+          <div className="mb-6 rounded-xl border border-emerald-500/30 bg-emerald-950/20 px-4 py-3 text-xs">
+            <div className="flex items-center justify-between mb-1.5 gap-4">
+              <span className="font-medium text-emerald-200 truncate">
+                {hfSyncStatus.message}
+              </span>
+              <span className="font-mono text-emerald-300 tabular-nums shrink-0">
+                {hfSyncStatus.totalRemote > 0
+                  ? `${Math.min(
+                      100,
+                      Math.round(
+                        ((hfSyncStatus.phase === 'indexing'
+                          ? hfSyncStatus.indexed + hfSyncStatus.skippedExisting
+                          : hfSyncStatus.cachedBlobs + hfSyncStatus.skippedExisting) /
+                          hfSyncStatus.totalRemote) *
+                          100
+                      )
+                    )}%`
+                  : 'Syncing…'}
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-[#1A1A20] overflow-hidden">
+              <div
+                className="h-full bg-emerald-500 transition-all duration-300"
+                style={{
+                  width: `${
+                    hfSyncStatus.totalRemote > 0
+                      ? Math.min(
+                          100,
+                          Math.round(
+                            ((hfSyncStatus.phase === 'indexing'
+                              ? hfSyncStatus.indexed + hfSyncStatus.skippedExisting
+                              : hfSyncStatus.cachedBlobs + hfSyncStatus.skippedExisting) /
+                              hfSyncStatus.totalRemote) *
+                              100
+                          )
+                        )
+                      : 20
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
         {uploadProgress && (
           <div className="mb-6 rounded-xl border border-blue-500/30 bg-blue-950/20 px-4 py-3 text-xs">
             <div className="flex items-center justify-between mb-1.5">
@@ -561,6 +661,9 @@ export default function App() {
               onTriggerUpload={() => fileInputRef.current?.click()}
               onImportSamples={handleImportSamples}
               importingSamples={importingSamples}
+              hfConfigured={health.hfConfigured}
+              onRestoreFromHf={handleRestoreFromHf}
+              restoringHf={restoringHf}
             />
           </div>
         )}

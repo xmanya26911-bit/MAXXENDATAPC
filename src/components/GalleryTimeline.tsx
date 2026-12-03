@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Film, Heart, Image as ImageIcon, ShieldAlert, Sparkles, Upload } from 'lucide-react';
+import { CloudDownload, Film, Heart, Image as ImageIcon, ShieldAlert, Sparkles, Upload } from 'lucide-react';
 import { mediaThumbUrl } from '../api/vaultClient';
 import type { EnvironmentMode, MediaItem } from '../types/vault';
 import { formatBytes, groupItemsByMonthYear } from '../utils/vaultHelpers';
@@ -13,6 +13,9 @@ interface GalleryTimelineProps {
   onTriggerUpload: () => void;
   onImportSamples: () => void;
   importingSamples: boolean;
+  hfConfigured?: boolean;
+  onRestoreFromHf?: () => void;
+  restoringHf?: boolean;
 }
 
 function MediaCardThumb({ item }: { item: MediaItem }) {
@@ -53,6 +56,9 @@ export function GalleryTimeline({
   onTriggerUpload,
   onImportSamples,
   importingSamples,
+  hfConfigured,
+  onRestoreFromHf,
+  restoringHf,
 }: GalleryTimelineProps) {
   const groups = groupItemsByMonthYear(items);
 
@@ -64,9 +70,20 @@ export function GalleryTimeline({
         </div>
         <h2 className="text-lg font-semibold text-white mb-2">No encrypted media matches</h2>
         <p className="text-sm text-zinc-400 mb-6">
-          Upload photos or 4K videos to encrypt them with AES-256-GCM (<span className="font-mono">MXD1</span>), or import sample photographs to test the timeline and integrity scrubber.
+          Upload photos or 4K videos to encrypt them with AES-256-GCM (<span className="font-mono">MXD1</span>), pull existing encrypted items from your Hugging Face Bucket, or import sample photographs.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3">
+          {hfConfigured && onRestoreFromHf && (
+            <button
+              type="button"
+              disabled={restoringHf}
+              onClick={onRestoreFromHf}
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <CloudDownload className="w-4 h-4" />
+              <span>{restoringHf ? 'Pulling from HF Bucket...' : 'Pull from HF Bucket'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onTriggerUpload}
