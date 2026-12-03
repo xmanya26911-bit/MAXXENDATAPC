@@ -73,6 +73,8 @@ export interface VaultDatabase {
   albums: string[];
   items: MediaItem[];
   config: VaultConfig;
+  customizationUpdatedAt?: number;
+  customizationBundleJson?: string;
 }
 
 export interface VaultHealth {

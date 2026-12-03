@@ -269,6 +269,37 @@ app.get('/api/companion/timeline', requireCompanionAuth, (_req: Request, res: Re
   res.json({ items });
 });
 
+app.get('/api/companion/profile', requireCompanionAuth, (_req: Request, res: Response) => {
+  const db = store.getDatabase();
+  res.json({
+    updatedAt: db.customizationUpdatedAt ?? 0,
+    bundleJson: db.customizationBundleJson ?? '',
+  });
+});
+
+app.put('/api/companion/profile', requireCompanionAuth, (req: Request, res: Response) => {
+  try {
+    const { updatedAt, bundleJson } = req.body ?? {};
+    if (typeof bundleJson !== 'string' || bundleJson.length > 250_000) {
+      res.status(400).json({ error: 'Valid bundleJson string (<=250KB) is required.' });
+      return;
+    }
+    const db = store.getDatabase();
+    const incomingTs = typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : Date.now();
+    if (!db.customizationUpdatedAt || incomingTs >= db.customizationUpdatedAt) {
+      db.customizationUpdatedAt = incomingTs;
+      db.customizationBundleJson = bundleJson;
+      store.saveDatabase(db);
+    }
+    res.json({
+      ok: true,
+      updatedAt: db.customizationUpdatedAt ?? incomingTs,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Profile save failed.' });
+  }
+});
+
 // =========================================================================
 // 2. Auth, Web Gallery & Settings Endpoints
 // =========================================================================
