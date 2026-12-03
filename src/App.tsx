@@ -1,0 +1,671 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Cloud,
+  FolderOpen,
+  Github,
+  HardDrive,
+  Lock,
+  Minus,
+  QrCode,
+  Search,
+  Smartphone,
+  Upload,
+} from 'lucide-react';
+import {
+  fetchAuthStatus,
+  fetchTimeline,
+  getSessionToken,
+  importSampleMedia,
+  lockVault,
+  purgeMediaPermanently,
+  setSessionToken,
+  updateMediaItem,
+  uploadFileResumable,
+} from './api/vaultClient';
+import { AlbumsView } from './components/AlbumsView';
+import { GalleryTimeline } from './components/GalleryTimeline';
+import { IntegrityScrubberView } from './components/IntegrityScrubberView';
+import { MediaLightbox } from './components/MediaLightbox';
+import { PairAndroidModal } from './components/PairAndroidModal';
+import { SyncSettingsView } from './components/SyncSettingsView';
+import { TrashView } from './components/TrashView';
+import { VaultAuthScreen } from './components/VaultAuthScreen';
+import type { MediaItem, VaultHealth } from './types/vault';
+import { filterMediaItems, formatBytes } from './utils/vaultHelpers';
+
+type ActiveTab = 'timeline' | 'albums' | 'integrity' | 'sync' | 'trash';
+type MediaFilterKind = 'all' | 'favorites' | 'photo' | 'video';
+
+export default function App() {
+  const [health, setHealth] = useState<VaultHealth | null>(null);
+  const [hasSession, setHasSession] = useState<boolean>(false);
+  const [loadingAuth, setLoadingAuth] = useState(true);
+  const [items, setItems] = useState<MediaItem[]>([]);
+  const [albums, setAlbums] = useState<string[]>([]);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('timeline');
+
+  // Filter & Search state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterKind, setFilterKind] = useState<MediaFilterKind>('all');
+  const [selectedAlbum, setSelectedAlbum] = useState<string>('ALL');
+
+  // Modals & Interactive States
+  const [lightboxItem, setLightboxItem] = useState<MediaItem | null>(null);
+  const [showQrModal, setShowQrModal] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ filename: string; pct: number } | null>(null);
+  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [importingSamples, setImportingSamples] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Local D:\ Folder Link via File System Access API
+  const [linkedFolderName, setLinkedFolderName] = useState<string | null>(null);
+  const [linkedFolderNotice, setLinkedFolderNotice] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showNotice = useCallback((type: 'ok' | 'err', text: string) => {
+    setToast({ type, text });
+    setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 4500);
+  }, []);
+
+  const refreshVaultData = useCallback(async () => {
+    if (!getSessionToken()) {
+      setHasSession(false);
+      return;
+    }
+    try {
+      const data = await fetchTimeline();
+      setItems(data.items);
+      setAlbums(data.albums);
+      setHealth(data.health);
+      setLightboxItem((curr) =>
+        curr ? data.items.find((i) => i.id === curr.id) ?? null : null
+      );
+    } catch {
+      setSessionToken(null);
+      setHasSession(false);
+      const status = await fetchAuthStatus();
+      setHealth(status);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchAuthStatus()
+      .then((status) => {
+        setHealth(status);
+        setHasSession(Boolean(status.unlocked && getSessionToken()));
+      })
+      .finally(() => setLoadingAuth(false));
+  }, []);
+
+  useEffect(() => {
+    if (health?.unlocked && hasSession) {
+      refreshVaultData();
+    }
+  }, [health?.unlocked, hasSession, refreshVaultData]);
+
+  async function handleAuthenticated(newHealth: VaultHealth) {
+    setHasSession(Boolean(getSessionToken()));
+    setHealth(newHealth);
+    await refreshVaultData();
+  }
+
+  async function handleLock() {
+    try {
+      const nextHealth = await lockVault();
+      setHasSession(false);
+      setHealth(nextHealth);
+      setItems([]);
+      setLightboxItem(null);
+      setShowQrModal(false);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to lock vault.');
+    }
+  }
+
+  async function handleLinkLocalFolder() {
+    setLinkedFolderNotice(null);
+    const picker = (window as unknown as {
+      showDirectoryPicker?: (opts?: { mode?: string }) => Promise<{ name: string }>;
+    }).showDirectoryPicker;
+
+    if (!picker) {
+      setLinkedFolderNotice(
+        'File System Access API requires Chrome or Edge on desktop. Server storage continues via Node.js on D:\\MAXXENDATA.'
+      );
+      return;
+    }
+
+    try {
+      const handle = await picker({ mode: 'readwrite' });
+      setLinkedFolderName(handle.name);
+      showNotice('ok', `Linked local folder: ${handle.name}`);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      if (err instanceof DOMException && err.name === 'SecurityError') {
+        setLinkedFolderNotice(
+          'Browser File System Access is blocked inside embedded preview iframes. Open MAXXENDATA Vault in a standalone Chrome/Edge tab on Windows to link D:\\MAXXENDATA directly.'
+        );
+        return;
+      }
+      setLinkedFolderNotice(
+        err instanceof Error ? err.message : 'Could not link local folder.'
+      );
+    }
+  }
+
+  async function handleFilesSelected(files: FileList | File[]) {
+    const fileArray = Array.from(files);
+    if (fileArray.length === 0) return;
+
+    const targetAlbum =
+      selectedAlbum !== 'ALL' ? [selectedAlbum] : [];
+
+    for (const file of fileArray) {
+      setUploadProgress({ filename: file.name, pct: 5 });
+      try {
+        await uploadFileResumable(file, targetAlbum, (pct) => {
+          setUploadProgress({ filename: file.name, pct });
+        });
+        showNotice('ok', `Encrypted & vaulted ${file.name}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Upload failed.';
+        showNotice('err', msg);
+      }
+    }
+
+    setUploadProgress(null);
+    await refreshVaultData();
+  }
+
+  async function handleToggleFavorite(item: MediaItem) {
+    try {
+      const res = await updateMediaItem(item.id, { favorite: !item.favorite });
+      setItems((prev) => prev.map((i) => (i.id === item.id ? res.item : i)));
+      if (lightboxItem?.id === item.id) setLightboxItem(res.item);
+      setHealth(res.health);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to update favorite.');
+    }
+  }
+
+  async function handleSaveAlbums(item: MediaItem, nextAlbums: string[]) {
+    try {
+      const res = await updateMediaItem(item.id, { albums: nextAlbums });
+      setItems((prev) => prev.map((i) => (i.id === item.id ? res.item : i)));
+      if (res.albums) setAlbums(res.albums);
+      if (lightboxItem?.id === item.id) setLightboxItem(res.item);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to update albums.');
+    }
+  }
+
+  async function handleMoveToTrash(item: MediaItem) {
+    try {
+      const res = await updateMediaItem(item.id, { action: 'trash' });
+      setItems((prev) => prev.map((i) => (i.id === item.id ? res.item : i)));
+      setHealth(res.health);
+      showNotice('ok', `${item.filename} moved to 60-day Trash.`);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to move item to Trash.');
+    }
+  }
+
+  async function handleRestoreFromTrash(item: MediaItem) {
+    try {
+      const res = await updateMediaItem(item.id, { action: 'restore' });
+      setItems((prev) => prev.map((i) => (i.id === item.id ? res.item : i)));
+      setHealth(res.health);
+      showNotice('ok', `Restored ${item.filename} to Timeline.`);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to restore item.');
+    }
+  }
+
+  async function handlePurgePermanent(item: MediaItem) {
+    try {
+      const res = await purgeMediaPermanently(item.id);
+      setItems((prev) => prev.filter((i) => i.id !== item.id));
+      setHealth(res.health);
+      showNotice('ok', `Permanently purged ${item.filename}.`);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to purge item.');
+    }
+  }
+
+  async function handleImportSamples() {
+    setImportingSamples(true);
+    try {
+      const res = await importSampleMedia();
+      await refreshVaultData();
+      showNotice('ok', `Encrypted ${res.importedCount} sample photos into vault storage.`);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to import sample photos.');
+    } finally {
+      setImportingSamples(false);
+    }
+  }
+
+  const filteredActiveItems = useMemo(
+    () =>
+      filterMediaItems(items, {
+        search: searchQuery,
+        kind: filterKind,
+        album: selectedAlbum,
+        trashed: false,
+      }),
+    [items, searchQuery, filterKind, selectedAlbum]
+  );
+
+  const trashedItems = useMemo(
+    () => filterMediaItems(items, { trashed: true }),
+    [items]
+  );
+
+  if (loadingAuth || !health) {
+    return (
+      <div className="min-h-screen bg-[#09090B] text-zinc-400 flex items-center justify-center text-sm">
+        Initializing MAXXENDATA Vault…
+      </div>
+    );
+  }
+
+  if (!health.unlocked || !hasSession) {
+    return <VaultAuthScreen health={health} onAuthenticated={handleAuthenticated} />;
+  }
+
+  const pcLabel = health.environment === 'windows-d' ? 'PC (D:\\)' : 'PC Vault';
+  const activeTotal = health.counts.active;
+
+  return (
+    <div
+      className="min-h-screen bg-[#09090B] text-[#F4F4F5] flex flex-col"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+        setIsDragging(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragging(false);
+        if (e.dataTransfer.files?.length) {
+          handleFilesSelected(e.dataTransfer.files);
+        }
+      }}
+    >
+      {/* Hidden File Upload Input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="image/*,video/*"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files) {
+            handleFilesSelected(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
+
+      {/* Cloud Preview Mode Notice */}
+      {health.environment === 'cloud-sandbox' && (
+        <div className="border-b border-amber-500/20 bg-amber-950/20 px-4 py-1.5 text-center text-xs text-amber-200">
+          Cloud Preview Mode — Export &amp; run <span className="font-mono font-medium">start-windows.bat</span> on Windows for <span className="font-mono font-medium">D:\MAXXENDATA</span>
+        </div>
+      )}
+
+      {/* 3-Zone Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-[#27272A] bg-[#09090B]/95 backdrop-blur-md">
+        <div className="max-w-[1440px] mx-auto px-6 py-3.5 flex items-center justify-between gap-8">
+          {/* Zone 1: Brand Wordmark */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('timeline')}
+            className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            MAXXENDATA
+          </button>
+
+          {/* Zone 2: Single-line Nav Links */}
+          <nav aria-label="Vault navigation" className="hidden md:flex items-center gap-6 text-sm font-medium">
+            {(
+              [
+                ['timeline', 'Timeline'],
+                ['albums', 'Albums'],
+                ['integrity', 'Integrity'],
+                ['sync', 'Sync'],
+                ['trash', `Trash (${trashedItems.length})`],
+              ] as const
+            ).map(([tabId, label]) => (
+              <button
+                key={tabId}
+                type="button"
+                onClick={() => setActiveTab(tabId)}
+                className={`whitespace-nowrap shrink-0 pb-0.5 border-b-2 transition-colors cursor-pointer ${
+                  activeTab === tabId
+                    ? 'border-blue-500 text-white'
+                    : 'border-transparent text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+
+          {/* Zone 3: 1 Primary CTA */}
+          <div className="shrink-0">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Upload Media</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Nav Strip */}
+        <div className="md:hidden border-t border-[#27272A] px-4 py-2 flex items-center gap-4 overflow-x-auto text-xs font-medium">
+          {(
+            [
+              ['timeline', 'Timeline'],
+              ['albums', 'Albums'],
+              ['integrity', 'Integrity'],
+              ['sync', 'Sync'],
+              ['trash', `Trash (${trashedItems.length})`],
+            ] as const
+          ).map(([tabId, label]) => (
+            <button
+              key={tabId}
+              type="button"
+              onClick={() => setActiveTab(tabId)}
+              className={`whitespace-nowrap shrink-0 px-2 py-1 rounded-md ${
+                activeTab === tabId ? 'bg-[#1A1A20] text-white' : 'text-zinc-400'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      {/* Vault Health Bar & Workspace Utility Strip */}
+      <div className="border-b border-[#27272A] bg-[#121216]/70">
+        <div className="max-w-[1440px] mx-auto px-6 py-3 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <span className="font-medium text-zinc-300">Vault Health</span>
+            <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+              <span className="inline-flex items-center gap-1.5 text-zinc-300">
+                <Smartphone className="w-3.5 h-3.5 text-zinc-400" />
+                <span>Phone</span>
+                {health.counts.phoneSynced > 0 ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Minus className="w-3.5 h-3.5 text-zinc-500" />}
+                <span className="text-zinc-400">{health.counts.phoneSynced}/{activeTotal}</span>
+              </span>
+              <span className="text-zinc-700" aria-hidden="true">|</span>
+              <span className="inline-flex items-center gap-1.5 text-zinc-300">
+                <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
+                <span>{pcLabel}</span>
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-zinc-400">{health.counts.pcSynced}/{activeTotal}</span>
+              </span>
+              <span className="text-zinc-700" aria-hidden="true">|</span>
+              <span className="inline-flex items-center gap-1.5 text-zinc-300">
+                <Cloud className="w-3.5 h-3.5 text-zinc-400" />
+                <span>HF Bucket</span>
+                {health.counts.hfSynced === activeTotal && activeTotal > 0 ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Minus className="w-3.5 h-3.5 text-zinc-500" />
+                )}
+                <span className="text-zinc-400">{health.counts.hfSynced}/{activeTotal}</span>
+              </span>
+              <span className="text-zinc-700" aria-hidden="true">|</span>
+              <span className="inline-flex items-center gap-1.5 text-zinc-300">
+                <Github className="w-3.5 h-3.5 text-zinc-400" />
+                <span>GitHub Ledger</span>
+                {health.counts.githubSynced === activeTotal && activeTotal > 0 ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Minus className="w-3.5 h-3.5 text-zinc-500" />
+                )}
+                <span className="text-zinc-400">{health.counts.githubSynced}/{activeTotal}</span>
+              </span>
+            </div>
+            {health.freeDiskBytes > 0 && (
+              <span className="hidden xl:inline text-zinc-500 font-mono tabular-nums">
+                Free: {formatBytes(health.freeDiskBytes)}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleLinkLocalFolder}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#121216] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-[#1A1A20] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
+              <span>{linkedFolderName ? `Linked: ${linkedFolderName}` : 'Link Local D:\\MAXXENDATA Folder'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowQrModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#121216] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-[#1A1A20] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <QrCode className="w-3.5 h-3.5 text-blue-400" />
+              <span>Pair Android App (QR Code)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLock}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#121216] px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white hover:bg-[#1A1A20] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Lock Vault</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-8">
+        {linkedFolderNotice && activeTab !== 'sync' && (
+          <div className="mb-6 rounded-xl border border-amber-500/30 bg-amber-950/20 px-4 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-4">
+            <span>{linkedFolderNotice}</span>
+            <button
+              type="button"
+              onClick={() => setLinkedFolderNotice(null)}
+              className="text-amber-300 hover:text-white cursor-pointer shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {uploadProgress && (
+          <div className="mb-6 rounded-xl border border-blue-500/30 bg-blue-950/20 px-4 py-3 text-xs">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="font-medium text-blue-200">
+                Encrypting &amp; uploading {uploadProgress.filename}…
+              </span>
+              <span className="font-mono text-blue-300 tabular-nums">{uploadProgress.pct}%</span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-[#1A1A20] overflow-hidden">
+              <div
+                className="h-full bg-blue-500 transition-all duration-150"
+                style={{ width: `${uploadProgress.pct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'timeline' && (
+          <div className="space-y-6">
+            {/* Search & Filter Toolbar */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center p-1 rounded-lg border border-[#27272A] bg-[#121216]">
+                  {(
+                    [
+                      ['all', 'All Media'],
+                      ['favorites', 'Favorites'],
+                      ['photo', 'Photos'],
+                      ['video', 'Videos'],
+                    ] as const
+                  ).map(([kindId, label]) => (
+                    <button
+                      key={kindId}
+                      type="button"
+                      onClick={() => setFilterKind(kindId)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        filterKind === kindId
+                          ? 'bg-[#22222A] text-white'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <select
+                  aria-label="Filter by album"
+                  value={selectedAlbum}
+                  onChange={(e) => setSelectedAlbum(e.target.value)}
+                  className="rounded-lg border border-[#27272A] bg-[#121216] px-3 py-2 text-xs text-zinc-200 focus:border-blue-500 focus:outline-none"
+                >
+                  <option value="ALL">All Albums</option>
+                  {albums.map((a) => (
+                    <option key={a} value={a}>
+                      {a}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="relative w-full md:w-80">
+                <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  aria-label="Search vault media"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search filename, date, album, AI tag…"
+                  className="w-full rounded-lg border border-[#27272A] bg-[#121216] pl-9 pr-3.5 py-2 text-xs text-white placeholder-zinc-500 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <GalleryTimeline
+              items={filteredActiveItems}
+              environment={health.environment}
+              onSelect={(item) => setLightboxItem(item)}
+              onToggleFavorite={handleToggleFavorite}
+              onTriggerUpload={() => fileInputRef.current?.click()}
+              onImportSamples={handleImportSamples}
+              importingSamples={importingSamples}
+            />
+          </div>
+        )}
+
+        {activeTab === 'albums' && (
+          <AlbumsView
+            albums={albums}
+            items={items}
+            onOpenAlbum={(album) => {
+              setSelectedAlbum(album);
+              setFilterKind('all');
+              setActiveTab('timeline');
+            }}
+          />
+        )}
+
+        {activeTab === 'integrity' && (
+          <IntegrityScrubberView
+            onHealthUpdate={(h) => setHealth(h)}
+            onDataRefresh={refreshVaultData}
+          />
+        )}
+
+        {activeTab === 'sync' && (
+          <SyncSettingsView
+            health={health}
+            onHealthUpdate={(h) => setHealth(h)}
+            onDataRefresh={refreshVaultData}
+            onLinkLocalFolder={handleLinkLocalFolder}
+            linkedFolderName={linkedFolderName}
+            linkedFolderNotice={linkedFolderNotice}
+          />
+        )}
+
+        {activeTab === 'trash' && (
+          <TrashView
+            items={trashedItems}
+            onRestore={handleRestoreFromTrash}
+            onPurgePermanent={handlePurgePermanent}
+          />
+        )}
+      </main>
+
+      {/* Drag & Drop Overlay */}
+      {isDragging && (
+        <div className="fixed inset-0 z-50 bg-blue-950/50 backdrop-blur-sm border-2 border-dashed border-blue-400 flex items-center justify-center pointer-events-none">
+          <div className="rounded-2xl bg-[#121216] border border-blue-500/40 px-8 py-6 text-center">
+            <Upload className="w-8 h-8 text-blue-400 mx-auto mb-2" />
+            <p className="text-base font-semibold text-white">Drop photos or videos to encrypt</p>
+            <p className="text-xs text-zinc-400 mt-1">
+              Chunked AES-256-GCM encryption + HMAC deduplication
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          className={`fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-3 text-xs font-medium shadow-lg ${
+            toast.type === 'ok'
+              ? 'border-emerald-500/30 bg-[#121216] text-emerald-300'
+              : 'border-red-500/30 bg-[#121216] text-red-300'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+
+      {/* Lightbox Modal */}
+      {lightboxItem && (
+        <MediaLightbox
+          item={lightboxItem}
+          allAlbums={albums}
+          environment={health.environment}
+          onClose={() => setLightboxItem(null)}
+          onUpdateItem={(updated, updatedAlbums) => {
+            setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
+            if (updatedAlbums) setAlbums(updatedAlbums);
+            setLightboxItem(updated);
+          }}
+          onToggleFavorite={handleToggleFavorite}
+          onSaveAlbums={handleSaveAlbums}
+          onMoveToTrash={handleMoveToTrash}
+        />
+      )}
+
+      {/* Android QR Pairing Modal */}
+      {showQrModal && <PairAndroidModal onClose={() => setShowQrModal(false)} />}
+    </div>
+  );
+}
