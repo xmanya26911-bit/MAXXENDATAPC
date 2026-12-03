@@ -141,7 +141,6 @@ export function GalleryTimeline({
                       phoneSynced={item.phoneSynced}
                       pcSynced={item.pcSynced}
                       hfSynced={item.hfSynced}
-                      githubSynced={item.githubSynced}
                       environment={environment}
                       compact
                     />

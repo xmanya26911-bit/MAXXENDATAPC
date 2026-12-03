@@ -3,18 +3,14 @@ import {
   Cloud,
   DownloadCloud,
   FolderOpen,
-  Github,
   HardDrive,
-  RefreshCw,
   Save,
   Shield,
   UploadCloud,
 } from 'lucide-react';
 import {
   fetchSettings,
-  pushGitHubLedger,
   restoreFromHF,
-  restoreGitHubLedger,
   saveSettings,
   syncPendingToHF,
 } from '../api/vaultClient';
@@ -48,13 +44,6 @@ export function SyncSettingsView({
   const [hfSecretKey, setHfSecretKey] = useState('');
   const [hasHfSecretKey, setHasHfSecretKey] = useState(false);
 
-  const [githubOwner, setGithubOwner] = useState('');
-  const [githubRepo, setGithubRepo] = useState('');
-  const [githubBranch, setGithubBranch] = useState('main');
-  const [githubManifestPath, setGithubManifestPath] = useState('manifest.enc');
-  const [githubPat, setGithubPat] = useState('');
-  const [hasGithubPat, setHasGithubPat] = useState(false);
-
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -69,11 +58,6 @@ export function SyncSettingsView({
         setHfRegion(res.config.hfRegion || 'us-east-1');
         setHfAccessKey(res.config.hfAccessKey);
         setHasHfSecretKey(res.config.hasHfSecretKey);
-        setGithubOwner(res.config.githubOwner);
-        setGithubRepo(res.config.githubRepo);
-        setGithubBranch(res.config.githubBranch || 'main');
-        setGithubManifestPath(res.config.githubManifestPath || 'manifest.enc');
-        setHasGithubPat(res.config.hasGithubPat);
       })
       .catch(() => {});
   }, []);
@@ -92,20 +76,15 @@ export function SyncSettingsView({
         hfRegion,
         hfAccessKey,
         ...(hfSecretKey ? { hfSecretKey } : {}),
-        githubOwner,
-        githubRepo,
-        githubBranch,
-        githubManifestPath,
-        ...(githubPat ? { githubPat } : {}),
+        githubOwner: '',
+        githubRepo: '',
+        githubBranch: 'main',
+        githubManifestPath: 'manifest.enc',
       });
       onHealthUpdate(res.health);
       if (hfSecretKey) {
         setHasHfSecretKey(true);
         setHfSecretKey('');
-      }
-      if (githubPat) {
-        setHasGithubPat(true);
-        setGithubPat('');
       }
       setFeedback({ type: 'ok', text: 'Sync & security settings saved to vault database.' });
     } catch (err) {
@@ -133,10 +112,10 @@ export function SyncSettingsView({
     <div className="w-full space-y-8">
       <div>
         <h2 className="text-xl font-semibold text-white tracking-tight">
-          4-Layer Hybrid Sync &amp; Storage Configuration
+          3-Layer Hybrid Sync &amp; Storage Configuration
         </h2>
         <p className="text-sm text-zinc-400 mt-1">
-          Configure Windows <span className="font-mono">D:\MAXXENDATA</span> local access, Android Bearer token, Hugging Face S3 Bucket keys, and GitHub <span className="font-mono">manifest.enc</span> ledger.
+          Configure Windows <span className="font-mono">D:\MAXXENDATA</span> local access, Android Bearer token, and Hugging Face S3 Bucket keys.
         </p>
       </div>
 
@@ -227,7 +206,7 @@ export function SyncSettingsView({
           </div>
         </section>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div>
           {/* Layer 3: Hugging Face Storage Bucket (S3) */}
           <section className="rounded-2xl border border-[#27272A] bg-[#121216] p-6 space-y-4">
             <div className="flex items-center gap-2.5">
@@ -341,112 +320,6 @@ export function SyncSettingsView({
               >
                 <DownloadCloud className="w-3.5 h-3.5 text-emerald-400" />
                 <span>{busyAction === 'hf-restore' ? 'Restoring...' : 'Restore Missing Files from HF Bucket'}</span>
-              </button>
-            </div>
-          </section>
-
-          {/* Layer 4: Private GitHub Encrypted Ledger */}
-          <section className="rounded-2xl border border-[#27272A] bg-[#121216] p-6 space-y-4">
-            <div className="flex items-center gap-2.5">
-              <Github className="w-5 h-5 text-zinc-200" />
-              <h3 className="text-base font-semibold text-white">
-                Layer 4 — Private GitHub Encrypted Ledger
-              </h3>
-            </div>
-
-            <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="gh-owner" className="block text-xs text-zinc-400 mb-1">GitHub Owner</label>
-                  <input
-                    id="gh-owner"
-                    type="text"
-                    value={githubOwner}
-                    onChange={(e) => setGithubOwner(e.target.value)}
-                    placeholder="username"
-                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="gh-repo" className="block text-xs text-zinc-400 mb-1">Private Repo Name</label>
-                  <input
-                    id="gh-repo"
-                    type="text"
-                    value={githubRepo}
-                    onChange={(e) => setGithubRepo(e.target.value)}
-                    placeholder="maxxendata-ledger"
-                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="gh-branch" className="block text-xs text-zinc-400 mb-1">Branch</label>
-                  <input
-                    id="gh-branch"
-                    type="text"
-                    value={githubBranch}
-                    onChange={(e) => setGithubBranch(e.target.value)}
-                    placeholder="main"
-                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="gh-manifest" className="block text-xs text-zinc-400 mb-1">Manifest Path</label>
-                  <input
-                    id="gh-manifest"
-                    type="text"
-                    value={githubManifestPath}
-                    onChange={(e) => setGithubManifestPath(e.target.value)}
-                    placeholder="manifest.enc"
-                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-              <div>
-                <label htmlFor="gh-token" className="block text-xs text-zinc-400 mb-1">
-                  GitHub PAT {hasGithubPat ? '(saved — enter new to replace)' : ''}
-                </label>
-                <input
-                  id="gh-token"
-                  type="password"
-                  value={githubPat}
-                  onChange={(e) => setGithubPat(e.target.value)}
-                  placeholder={hasGithubPat ? '••••••••••••••••' : 'github_pat_...'}
-                  className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="pt-2 flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() =>
-                  runAction('gh-push', async () => {
-                    const res = await pushGitHubLedger();
-                    return `Encrypted ${githubManifestPath} merged & pushed (${res.itemCount} entries, commit ${res.commitSha.slice(0, 7)}).`;
-                  })
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-[#24242D] disabled:opacity-50 cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5 text-blue-400" />
-                <span>{busyAction === 'gh-push' ? 'Syncing...' : 'Merge & Push manifest.enc'}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() =>
-                  runAction('gh-restore', async () => {
-                    const res = await restoreGitHubLedger();
-                    return `Merged ${res.restoredItems} encrypted entries from GitHub Ledger.`;
-                  })
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-[#24242D] disabled:opacity-50 cursor-pointer"
-              >
-                <DownloadCloud className="w-3.5 h-3.5 text-emerald-400" />
-                <span>{busyAction === 'gh-restore' ? 'Restoring...' : 'Restore Index from GitHub Ledger'}</span>
               </button>
             </div>
           </section>

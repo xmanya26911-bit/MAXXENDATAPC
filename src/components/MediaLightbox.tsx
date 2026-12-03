@@ -189,12 +189,11 @@ export function MediaLightbox({
             </div>
 
             <div>
-              <h3 className="text-xs font-semibold text-zinc-300 mb-2.5">4-Layer Shield Status</h3>
+              <h3 className="text-xs font-semibold text-zinc-300 mb-2.5">3-Layer Shield Status</h3>
               <ShieldBadgeRow
                 phoneSynced={item.phoneSynced}
                 pcSynced={item.pcSynced}
                 hfSynced={item.hfSynced}
-                githubSynced={item.githubSynced}
                 environment={environment}
               />
             </div>

@@ -3,7 +3,6 @@ import {
   Check,
   Cloud,
   FolderOpen,
-  Github,
   HardDrive,
   Lock,
   Minus,
@@ -470,17 +469,6 @@ export default function App() {
                   <Minus className="w-3.5 h-3.5 text-zinc-500" />
                 )}
                 <span className="text-zinc-400">{health.counts.hfSynced}/{activeTotal}</span>
-              </span>
-              <span className="text-zinc-700" aria-hidden="true">|</span>
-              <span className="inline-flex items-center gap-1.5 text-zinc-300">
-                <Github className="w-3.5 h-3.5 text-zinc-400" />
-                <span>GitHub Ledger</span>
-                {health.counts.githubSynced === activeTotal && activeTotal > 0 ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                ) : (
-                  <Minus className="w-3.5 h-3.5 text-zinc-500" />
-                )}
-                <span className="text-zinc-400">{health.counts.githubSynced}/{activeTotal}</span>
               </span>
             </div>
             {health.freeBytes > 0 && (

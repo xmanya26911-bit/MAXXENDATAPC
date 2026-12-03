@@ -104,7 +104,7 @@ export function PairAndroidModal({ onClose }: PairAndroidModalProps) {
                 <span>VaultPairingPayload (1:1 Android Spec)</span>
               </div>
               <p className="text-zinc-400 leading-relaxed">
-                Pairs <span className="font-mono text-zinc-200">PcVaultClient.kt</span> with this server, PBKDF2-HMAC-SHA256 (<span className="font-mono">310,000</span> iterations), and your HF Bucket &amp; GitHub Ledger endpoints.
+                Pairs <span className="font-mono text-zinc-200">PcVaultClient.kt</span> with this server, PBKDF2-HMAC-SHA256 (<span className="font-mono">310,000</span> iterations), and your HF Bucket endpoint.
               </p>
 
               {payload && (
@@ -125,14 +125,6 @@ export function PairAndroidModal({ onClose }: PairAndroidModalProps) {
                     <span className="text-zinc-500">hfBucket</span>
                     <span className="text-zinc-200 truncate max-w-[180px]">
                       {payload.hfBucket || 'Not set'} ({payload.hfPrefix || 'root'})
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-zinc-500">githubRepo</span>
-                    <span className="text-zinc-200 truncate max-w-[180px]">
-                      {payload.githubOwner && payload.githubRepo
-                        ? `${payload.githubOwner}/${payload.githubRepo}`
-                        : 'Not set'}
                     </span>
                   </div>
                 </div>

@@ -1,11 +1,10 @@
-import { Check, Cloud, Github, HardDrive, Minus, Smartphone } from 'lucide-react';
+import { Check, Cloud, HardDrive, Minus, Smartphone } from 'lucide-react';
 import type { EnvironmentMode } from '../types/vault';
 
 interface ShieldBadgeRowProps {
   phoneSynced: boolean;
   pcSynced: boolean;
   hfSynced: boolean;
-  githubSynced: boolean;
   environment?: EnvironmentMode;
   compact?: boolean;
 }
@@ -14,7 +13,6 @@ export function ShieldBadgeRow({
   phoneSynced,
   pcSynced,
   hfSynced,
-  githubSynced,
   environment = 'cloud-sandbox',
   compact = false,
 }: ShieldBadgeRowProps) {
@@ -25,12 +23,11 @@ export function ShieldBadgeRow({
       { key: 'P', title: `Phone: ${phoneSynced ? 'Synced' : 'Pending'}`, ok: phoneSynced },
       { key: 'D', title: `${pcLabel}: ${pcSynced ? 'Synced' : 'Missing'}`, ok: pcSynced },
       { key: 'HF', title: `HF Bucket: ${hfSynced ? 'Synced' : 'Pending'}`, ok: hfSynced },
-      { key: 'GH', title: `GitHub Ledger: ${githubSynced ? 'Synced' : 'Pending'}`, ok: githubSynced },
     ];
     return (
       <div
         className="inline-flex items-center divide-x divide-[#27272A] rounded-md border border-[#27272A] bg-[#09090B]/90 text-[11px] font-mono"
-        aria-label={`Protection status: Phone ${phoneSynced ? 'synced' : 'pending'}, PC ${pcSynced ? 'synced' : 'missing'}, HF ${hfSynced ? 'synced' : 'pending'}, GitHub ${githubSynced ? 'synced' : 'pending'}`}
+        aria-label={`Protection status: Phone ${phoneSynced ? 'synced' : 'pending'}, PC ${pcSynced ? 'synced' : 'missing'}, HF ${hfSynced ? 'synced' : 'pending'}`}
       >
         {layers.map((layer) => (
           <span
@@ -52,7 +49,6 @@ export function ShieldBadgeRow({
     { label: 'Phone', ok: phoneSynced, Icon: Smartphone },
     { label: pcLabel, ok: pcSynced, Icon: HardDrive },
     { label: 'HF Bucket', ok: hfSynced, Icon: Cloud },
-    { label: 'GitHub Ledger', ok: githubSynced, Icon: Github },
   ];
 
   return (
