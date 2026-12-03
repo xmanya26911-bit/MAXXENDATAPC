@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { generateMediaAiMetadata } from './src/server/ai';
@@ -242,6 +243,32 @@ app.get('/api/thumbs/:dedupId', requireCompanionAuth, (req: Request, res: Respon
   }
 });
 
+app.get('/api/companion/timeline', requireCompanionAuth, (_req: Request, res: Response) => {
+  store.purgeExpiredTrash();
+  const db = store.getDatabase();
+  const items = db.items
+    .filter((i) => i.trashedAt === null)
+    .map((i) => ({
+      uuid: i.uuid,
+      originalFilename: i.originalFilename,
+      mimeType: i.mimeType,
+      captureTimestamp: i.captureTimestamp,
+      importedAt: i.importedAt,
+      originalSizeBytes: i.originalSizeBytes,
+      encryptedSizeBytes: i.encryptedSizeBytes,
+      thumbSizeBytes: i.thumbSizeBytes,
+      dedupId: i.dedupId,
+      blobSha256: i.blobSha256,
+      isVideo: i.isVideo,
+      durationMs: i.durationMs,
+      width: i.width,
+      height: i.height,
+      pcSynced: i.pcSynced,
+      hfSynced: i.hfSynced,
+    }));
+  res.json({ items });
+});
+
 // =========================================================================
 // 2. Auth, Web Gallery & Settings Endpoints
 // =========================================================================
@@ -308,15 +335,41 @@ app.post('/api/auth/lock', requireBrowserUnlocked, (_req: Request, res: Response
   res.json({ locked: true, health: store.getHealth() });
 });
 
+function detectLanIpv4(): string | null {
+  const nets = os.networkInterfaces();
+  const candidates: Array<{ name: string; address: string }> = [];
+  for (const [name, addrs] of Object.entries(nets)) {
+    for (const net of addrs ?? []) {
+      if (net.family === 'IPv4' && !net.internal) {
+        candidates.push({ name, address: net.address });
+      }
+    }
+  }
+  const preferred = candidates.find(
+    (c) =>
+      /wi-?fi|ethernet|wlan/i.test(c.name) &&
+      (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(c.address))
+  );
+  return preferred?.address ?? candidates[0]?.address ?? null;
+}
+
 app.get('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) => {
   const db = store.getDatabase();
   const meta = store.getKeyMeta()!;
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
-  const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || 'localhost:4800';
+  const rawHost = (req.headers['x-forwarded-host'] as string) || req.headers.host || 'localhost:4800';
+  let effectiveHost = rawHost;
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHost)) {
+    const lanIp = detectLanIpv4();
+    if (lanIp) {
+      const portPart = rawHost.includes(':') ? rawHost.slice(rawHost.indexOf(':')) : '';
+      effectiveHost = `${lanIp}${portPart}`;
+    }
+  }
   const pcUrl =
     process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
       ? process.env.APP_URL
-      : `${proto}://${host}`;
+      : `${proto}://${effectiveHost}`;
 
   const pairingPayload: VaultPairingPayload = {
     pcUrl,
