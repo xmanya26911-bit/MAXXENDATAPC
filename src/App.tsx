@@ -9,32 +9,42 @@ import {
   QrCode,
   Search,
   Smartphone,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import {
+  buildMemoryEdl,
+  expandAiSearch,
+  exportMemoryReelMp4,
   fetchAuthStatus,
   fetchHfSyncStatus,
+  fetchMemories,
   fetchTimeline,
   getSessionToken,
   importSampleMedia,
+  indexVaultAiBatch,
   lockVault,
   purgeMediaBatchPermanently,
   purgeMediaPermanently,
   restoreFromHF,
+  runMetadataBackfill,
   setSessionToken,
   updateMediaItem,
   uploadFileWeb,
   type HfPullStatus,
+  type MusicTrackMeta,
 } from './api/vaultClient';
 import { AlbumsView } from './components/AlbumsView';
 import { GalleryTimeline } from './components/GalleryTimeline';
 import { IntegrityScrubberView } from './components/IntegrityScrubberView';
 import { MediaLightbox } from './components/MediaLightbox';
+import { MemoriesSection } from './components/MemoriesSection';
+import { MemoryPlayerModal } from './components/MemoryPlayerModal';
 import { PairAndroidModal } from './components/PairAndroidModal';
 import { SyncSettingsView } from './components/SyncSettingsView';
 import { TrashView } from './components/TrashView';
 import { VaultAuthScreen } from './components/VaultAuthScreen';
-import type { MediaItem, VaultHealth } from './types/vault';
+import type { AiDirectorEdl, MediaItem, MemoryCluster, VaultHealth } from './types/vault';
 import { filterMediaItems, formatBytes } from './utils/vaultHelpers';
 
 type ActiveTab = 'timeline' | 'albums' | 'integrity' | 'sync' | 'trash';
@@ -64,6 +74,14 @@ export default function App() {
   const [linkedFolderName, setLinkedFolderName] = useState<string | null>(null);
   const [linkedFolderNotice, setLinkedFolderNotice] = useState<string | null>(null);
 
+  const [memories, setMemories] = useState<MemoryCluster[]>([]);
+  const [tracks, setTracks] = useState<Record<string, MusicTrackMeta>>({});
+  const [activeEdl, setActiveEdl] = useState<AiDirectorEdl | null>(null);
+  const [indexingAi, setIndexingAi] = useState(false);
+  const [backfillingMeta, setBackfillingMeta] = useState(false);
+  const [buildingReel, setBuildingReel] = useState(false);
+  const [aiExpandedTerms, setAiExpandedTerms] = useState<string[] | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const showNotice = useCallback((type: 'ok' | 'err', text: string) => {
@@ -79,10 +97,15 @@ export default function App() {
       return;
     }
     try {
-      const data = await fetchTimeline();
+      const [data, memData] = await Promise.all([
+        fetchTimeline(),
+        fetchMemories().catch(() => ({ memories: [], tracks: {} })),
+      ]);
       setItems(data.items);
       setAlbums(data.albums);
       setHealth(data.health);
+      setMemories(memData.memories);
+      setTracks(memData.tracks);
       setLightboxItem((curr) =>
         curr ? data.items.find((i) => i.dedupId === curr.dedupId) ?? null : null
       );
@@ -326,16 +349,137 @@ export default function App() {
     }
   }
 
-  const filteredActiveItems = useMemo(
-    () =>
-      filterMediaItems(items, {
-        search: searchQuery,
+  async function handleRunAiIndexBatch() {
+    setIndexingAi(true);
+    try {
+      const res = await indexVaultAiBatch(10);
+      await refreshVaultData();
+      const errMsg = res.errors.length ? ` (${res.errors.length} error(s))` : '';
+      showNotice('ok', `Nemotron indexed ${res.indexed} item(s). ${res.remaining} remaining${errMsg}.`);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'AI indexing failed.');
+    } finally {
+      setIndexingAi(false);
+    }
+  }
+
+  async function handleRunMetadataBackfill() {
+    setBackfillingMeta(true);
+    try {
+      const res = await runMetadataBackfill();
+      await refreshVaultData();
+      showNotice(
+        'ok',
+        `Backfilled ${res.updated}/${res.scanned} item(s) • Detected ${res.burstGroups} burst group(s).`
+      );
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Metadata backfill failed.');
+    } finally {
+      setBackfillingMeta(false);
+    }
+  }
+
+  async function handlePlayMemory(mem: MemoryCluster) {
+    setBuildingReel(true);
+    try {
+      const res = await buildMemoryEdl({
+        dedupIds: mem.itemDedupIds,
+        title: mem.title,
+        trackId: mem.suggestedTrackId,
+      });
+      setActiveEdl(res.edl);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to open memory player.');
+    } finally {
+      setBuildingReel(false);
+    }
+  }
+
+  async function handleGeneratePromptReel(prompt: string) {
+    setBuildingReel(true);
+    try {
+      const res = await buildMemoryEdl({ prompt });
+      setActiveEdl(res.edl);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to direct highlight reel.');
+    } finally {
+      setBuildingReel(false);
+    }
+  }
+
+  async function handleCreateReelFromSelection(chosen: MediaItem[]) {
+    setBuildingReel(true);
+    try {
+      const res = await buildMemoryEdl({
+        dedupIds: chosen.map((c) => c.dedupId),
+        title: `Custom Highlight (${chosen.length})`,
+      });
+      setActiveEdl(res.edl);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to build custom reel.');
+    } finally {
+      setBuildingReel(false);
+    }
+  }
+
+  async function handleExportReelMp4(edl: AiDirectorEdl) {
+    try {
+      const res = await exportMemoryReelMp4({ edl });
+      await refreshVaultData();
+      setActiveEdl(null);
+      showNotice('ok', `Saved encrypted Highlight Reel MP4: ${res.item.originalFilename}`);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to render highlight MP4.');
+    }
+  }
+
+  async function handleAiSearchExpand() {
+    if (!searchQuery.trim()) return;
+    try {
+      const res = await expandAiSearch(searchQuery);
+      setAiExpandedTerms(res.expandedTerms);
+      showNotice('ok', `AI Search matching: ${res.expandedTerms.slice(0, 6).join(', ')}`);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'AI Search failed.');
+    }
+  }
+
+  const itemsByDedup = useMemo(() => new Map(items.map((i) => [i.dedupId, i])), [items]);
+
+  const unindexedCount = useMemo(
+    () => items.filter((i) => i.trashedAt === null && !i.aiIndexedAt).length,
+    [items]
+  );
+
+  const filteredActiveItems = useMemo(() => {
+    if (aiExpandedTerms && aiExpandedTerms.length > 0 && searchQuery.trim()) {
+      const base = filterMediaItems(items, {
         kind: filterKind,
         album: selectedAlbum,
         trashed: false,
-      }),
-    [items, searchQuery, filterKind, selectedAlbum]
-  );
+      });
+      return base.filter((item) => {
+        const hay = [
+          item.originalFilename,
+          item.placeName ?? '',
+          item.cameraModel ?? '',
+          item.aiCategory ?? '',
+          item.aiCaption ?? '',
+          ...item.aiTags,
+          ...item.albums,
+        ]
+          .join(' ')
+          .toLowerCase();
+        return aiExpandedTerms.some((t) => hay.includes(t));
+      });
+    }
+    return filterMediaItems(items, {
+      search: searchQuery,
+      kind: filterKind,
+      album: selectedAlbum,
+      trashed: false,
+    });
+  }, [items, searchQuery, aiExpandedTerms, filterKind, selectedAlbum]);
 
   const trashedItems = useMemo(() => filterMediaItems(items, { trashed: true }), [items]);
 
@@ -614,6 +758,19 @@ export default function App() {
 
         {activeTab === 'timeline' && (
           <div className="space-y-6">
+            <MemoriesSection
+              memories={memories}
+              onPlayMemory={handlePlayMemory}
+              onGeneratePromptReel={handleGeneratePromptReel}
+              onRunAiIndexBatch={handleRunAiIndexBatch}
+              onRunMetadataBackfill={handleRunMetadataBackfill}
+              indexingAi={indexingAi}
+              backfillingMeta={backfillingMeta}
+              buildingReel={buildingReel}
+              aiConfigured={health.aiConfigured}
+              unindexedCount={unindexedCount}
+            />
+
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="inline-flex items-center p-1 rounded-lg border border-[#27272A] bg-[#121216]">
@@ -655,16 +812,31 @@ export default function App() {
                 </select>
               </div>
 
-              <div className="relative w-full md:w-80">
-                <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="search"
-                  aria-label="Search vault media"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search filename, date, album, AI tag…"
-                  className="w-full rounded-lg border border-[#27272A] bg-[#121216] pl-9 pr-3.5 py-2 text-xs text-white placeholder-zinc-500 focus:border-blue-500 focus:outline-none"
-                />
+              <div className="flex items-center gap-2 w-full md:w-96">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    aria-label="Search vault media"
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      if (aiExpandedTerms) setAiExpandedTerms(null);
+                    }}
+                    placeholder="Search beach, night, bike, place, date…"
+                    className="w-full rounded-lg border border-[#27272A] bg-[#121216] pl-9 pr-3.5 py-2 text-xs text-white placeholder-zinc-500 focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAiSearchExpand}
+                  disabled={!searchQuery.trim()}
+                  title="Expand query with Nemotron Omni AI"
+                  className="inline-flex items-center gap-1 rounded-lg border border-blue-500/35 bg-blue-600/20 px-2.5 py-2 text-xs font-medium text-blue-200 hover:bg-blue-600/35 disabled:opacity-40 cursor-pointer shrink-0"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>AI</span>
+                </button>
               </div>
             </div>
 
@@ -674,6 +846,7 @@ export default function App() {
               onSelect={(item) => setLightboxItem(item)}
               onToggleFavorite={handleToggleFavorite}
               onDeleteBatch={handlePurgeBatch}
+              onCreateReelBatch={handleCreateReelFromSelection}
               onTriggerUpload={() => fileInputRef.current?.click()}
               onImportSamples={handleImportSamples}
               importingSamples={importingSamples}
@@ -764,6 +937,16 @@ export default function App() {
           onSaveAlbums={handleSaveAlbums}
           onMoveToTrash={handleMoveToTrash}
           onDeleteEverywhere={handlePurgePermanent}
+        />
+      )}
+
+      {activeEdl && (
+        <MemoryPlayerModal
+          edl={activeEdl}
+          itemsByDedup={itemsByDedup}
+          tracks={tracks}
+          onClose={() => setActiveEdl(null)}
+          onExportMp4={handleExportReelMp4}
         />
       )}
 

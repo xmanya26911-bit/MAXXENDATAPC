@@ -1,5 +1,7 @@
 import type {
+  AiDirectorEdl,
   MediaItem,
+  MemoryCluster,
   ScrubberReport,
   VaultHealth,
   VaultPairingPayload,
@@ -181,9 +183,97 @@ export async function purgeMediaBatchPermanently(dedupIds: string[]): Promise<{
   });
 }
 
+export interface MusicTrackMeta {
+  id: string;
+  title: string;
+  artist: string;
+  vibe: string;
+  bpm: number;
+  durationMs: number;
+  format: 'mp3' | 'wav';
+  beatsMs: number[];
+}
+
+export function trackAudioUrl(trackId: string, format: 'mp3' | 'wav' = 'mp3'): string {
+  return `/api/audio/${encodeURIComponent(trackId)}.${format}`;
+}
+
 export async function runAiTagging(dedupId: string): Promise<{ item: MediaItem }> {
   return apiFetch(`/api/media/${encodeURIComponent(dedupId)}/ai-tag`, {
     method: 'POST',
+  });
+}
+
+export async function runMetadataBackfill(): Promise<{
+  ok: boolean;
+  scanned: number;
+  updated: number;
+  burstGroups: number;
+  health: VaultHealth;
+}> {
+  return apiFetch('/api/metadata/backfill', { method: 'POST' });
+}
+
+export async function indexVaultAiBatch(limit = 10): Promise<{
+  indexed: number;
+  remaining: number;
+  errors: string[];
+}> {
+  return apiFetch('/api/ai/index-batch', {
+    method: 'POST',
+    body: JSON.stringify({ limit }),
+  });
+}
+
+export async function expandAiSearch(query: string): Promise<{
+  expandedTerms: string[];
+  wantVideo?: boolean;
+  wantPhoto?: boolean;
+}> {
+  return apiFetch('/api/ai/search', {
+    method: 'POST',
+    body: JSON.stringify({ query }),
+  });
+}
+
+export async function testAiConnection(): Promise<{
+  ok: boolean;
+  model: string;
+  latencyMs: number;
+  reply: string;
+}> {
+  return apiFetch('/api/ai/test', { method: 'POST' });
+}
+
+export async function fetchMemories(): Promise<{
+  memories: MemoryCluster[];
+  tracks: Record<string, MusicTrackMeta>;
+}> {
+  return apiFetch('/api/memories');
+}
+
+export async function buildMemoryEdl(params: {
+  dedupIds?: string[];
+  title?: string;
+  prompt?: string;
+  trackId?: string;
+}): Promise<{ edl: AiDirectorEdl }> {
+  return apiFetch('/api/memories/edl', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function exportMemoryReelMp4(params: {
+  dedupIds?: string[];
+  title?: string;
+  prompt?: string;
+  trackId?: string;
+  edl?: AiDirectorEdl;
+}): Promise<{ item: MediaItem; edl: AiDirectorEdl; health: VaultHealth }> {
+  return apiFetch('/api/memories/export-mp4', {
+    method: 'POST',
+    body: JSON.stringify(params),
   });
 }
 
@@ -202,6 +292,10 @@ export interface SanitizedSettingsResponse {
     githubBranch: string;
     githubManifestPath: string;
     hasGithubPat: boolean;
+    aiEnabled?: boolean;
+    aiApiBaseUrl?: string;
+    aiModel?: string;
+    hasAiApiKey?: boolean;
   };
   pairingPayload: VaultPairingPayload;
 }
@@ -224,6 +318,10 @@ export async function saveSettings(payload: {
   githubBranch: string;
   githubManifestPath: string;
   githubPat?: string;
+  aiEnabled?: boolean;
+  aiApiBaseUrl?: string;
+  aiModel?: string;
+  aiApiKey?: string;
 }): Promise<{ ok: boolean; health: VaultHealth }> {
   return apiFetch('/api/settings', {
     method: 'PUT',

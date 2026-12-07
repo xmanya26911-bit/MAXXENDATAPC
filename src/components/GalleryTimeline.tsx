@@ -23,6 +23,7 @@ interface GalleryTimelineProps {
   onSelect: (item: MediaItem) => void;
   onToggleFavorite: (item: MediaItem) => void;
   onDeleteBatch?: (items: MediaItem[]) => Promise<void>;
+  onCreateReelBatch?: (items: MediaItem[]) => Promise<void>;
   onTriggerUpload: () => void;
   onImportSamples: () => void;
   importingSamples: boolean;
@@ -67,6 +68,7 @@ export function GalleryTimeline({
   onSelect,
   onToggleFavorite,
   onDeleteBatch,
+  onCreateReelBatch,
   onTriggerUpload,
   onImportSamples,
   importingSamples,
@@ -207,6 +209,21 @@ export function GalleryTimeline({
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {selectedIds.size > 0 && onCreateReelBatch && (
+                  <button
+                    type="button"
+                    disabled={deletingBatch}
+                    onClick={async () => {
+                      const chosen = items.filter((i) => selectedIds.has(i.dedupId));
+                      await onCreateReelBatch(chosen);
+                      exitSelectionMode();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-600/20 px-3 py-1.5 font-medium text-blue-200 hover:bg-blue-600/35 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Create AI Reel ({selectedIds.size})</span>
+                  </button>
+                )}
                 {selectedIds.size > 0 && !confirmBatchDelete && (
                   <button
                     type="button"
@@ -332,11 +349,22 @@ export function GalleryTimeline({
                       <span>VIDEO</span>
                     </span>
                   )}
+                  {!item.isVideo && (item.is3DCapable || item.burstGroupId) && (
+                    <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-md bg-[#09090B]/85 border border-[#27272A] px-2 py-0.5 text-[10px] font-mono text-blue-300 pointer-events-none">
+                      <span>{item.burstGroupId ? 'BURST' : '3D'}</span>
+                    </span>
+                  )}
 
                   <div className="absolute bottom-2.5 left-3 right-16 pointer-events-none">
                     <p className="text-sm font-medium text-white truncate">{item.originalFilename}</p>
                     <p className="text-xs text-zinc-300 flex items-center gap-1.5 truncate">
                       <span>{new Date(item.captureTimestamp).toLocaleDateString()}</span>
+                      {item.placeName && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-blue-200 truncate">{item.placeName}</span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span className="font-mono">{formatBytes(item.originalSizeBytes)}</span>
                     </p>

@@ -4,14 +4,25 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { generateMediaAiMetadata } from './src/server/ai';
+import {
+  DEFAULT_AI_BASE_URL,
+  DEFAULT_AI_MODEL,
+  expandNaturalSearchQuery,
+  generateDirectorEdlWithNemotron,
+  generateMediaAiMetadata,
+  sampleVideoKeyframesFfmpeg,
+  testNemotronConnection,
+} from './src/server/ai';
+import { resolveTrackAudioBytes } from './src/server/audioSynth';
 import { decryptMxdBuffer } from './src/server/crypto';
 import {
+  backfillVaultMetadata,
   handleAndroidChunkUpload,
   importSampleEncryptedMedia,
   ingestWebPlaintext,
 } from './src/server/ingest';
 import { sanitizeIdentifier } from './src/server/paths';
+import { renderAndVaultHighlightReel } from './src/server/reelExporter';
 import { runBitRotScrubber } from './src/server/scrubber';
 import { SERVER_VERSION, VaultStore, writeBufferAtomic } from './src/server/store';
 import {
@@ -26,7 +37,9 @@ import {
   syncEncryptedLedgerWithGitHub,
   triggerAutoHfDiscovery,
 } from './src/server/sync';
-import type { VaultConfig, VaultPairingPayload } from './src/types/vault';
+import type { AiDirectorEdl, VaultConfig, VaultPairingPayload } from './src/types/vault';
+import { assignBurstGroups } from './src/utils/mediaMetadata';
+import { buildMemoryClusters, MUSIC_TRACKS, type TrackId } from './src/utils/memories';
 
 const app = express();
 const store = new VaultStore();
@@ -165,6 +178,18 @@ app.post('/api/upload/chunk', requireCompanionAuth, async (req: Request, res: Re
     );
     const mimeType = String(req.headers['x-mime-type'] ?? 'application/octet-stream');
     const captureTimestamp = Number(req.headers['x-capture-timestamp'] ?? Date.now());
+    const rawLat = Number(req.headers['x-latitude']);
+    const rawLon = Number(req.headers['x-longitude']);
+    const placeName = req.headers['x-place-name']
+      ? decodeURIComponent(String(req.headers['x-place-name']))
+      : undefined;
+    const cameraModel = req.headers['x-camera-model']
+      ? decodeURIComponent(String(req.headers['x-camera-model']))
+      : undefined;
+    const subSecTimeMs = Number(req.headers['x-subsec-ms'] ?? 0) || undefined;
+    const width = Number(req.headers['x-width'] ?? 0) || undefined;
+    const height = Number(req.headers['x-height'] ?? 0) || undefined;
+    const durationMs = Number(req.headers['x-duration-ms'] ?? 0) || undefined;
 
     const result = await handleAndroidChunkUpload(
       store,
@@ -179,6 +204,14 @@ app.post('/api/upload/chunk', requireCompanionAuth, async (req: Request, res: Re
         originalFilename,
         mimeType,
         captureTimestamp,
+        latitude: Number.isFinite(rawLat) ? rawLat : null,
+        longitude: Number.isFinite(rawLon) ? rawLon : null,
+        placeName,
+        cameraModel,
+        subSecTimeMs,
+        width,
+        height,
+        durationMs,
       },
       req.body
     );
@@ -267,11 +300,93 @@ app.get('/api/companion/timeline', requireCompanionAuth, (_req: Request, res: Re
       height: i.height,
       pcSynced: i.pcSynced,
       hfSynced: i.hfSynced,
+      latitude: i.latitude ?? null,
+      longitude: i.longitude ?? null,
+      placeName: i.placeName ?? '',
+      cameraModel: i.cameraModel ?? '',
+      subSecTimeMs: i.subSecTimeMs ?? 0,
+      burstGroupId: i.burstGroupId ?? '',
+      aiTags: i.aiTags ?? [],
+      aiCaption: i.aiCaption ?? '',
+      aiCategory: i.aiCategory ?? '',
+      aestheticScore: i.aestheticScore ?? 0.5,
+      highlightStartMs: i.highlightStartMs ?? 0,
+      highlightEndMs: i.highlightEndMs ?? 0,
+      is3DCapable: Boolean(i.is3DCapable),
+      subjectBox: i.subjectBox ?? null,
+      aiIndexedAt: i.aiIndexedAt ?? null,
     }));
   res.json({
     items,
     deletedDedupIds: store.getDeletedDedupIds(),
   });
+});
+
+app.post('/api/companion/ai-sync', requireCompanionAuth, (req: Request, res: Response) => {
+  try {
+    const { updates } = req.body ?? {};
+    if (!Array.isArray(updates)) {
+      res.status(400).json({ error: 'updates array is required.' });
+      return;
+    }
+    const db = store.getDatabase();
+    const byDedup = new Map(db.items.map((i) => [i.dedupId.toLowerCase(), i]));
+    let applied = 0;
+
+    for (const u of updates) {
+      if (!u || typeof u.dedupId !== 'string') continue;
+      const target = byDedup.get(u.dedupId.trim().toLowerCase());
+      if (!target) continue;
+
+      if (typeof u.captureTimestamp === 'number' && u.captureTimestamp > 0 && u.captureTimestamp < target.captureTimestamp) {
+        target.captureTimestamp = u.captureTimestamp;
+      }
+      if (typeof u.latitude === 'number' && typeof u.longitude === 'number') {
+        target.latitude = u.latitude;
+        target.longitude = u.longitude;
+      }
+      if (typeof u.placeName === 'string' && u.placeName.trim()) {
+        target.placeName = u.placeName.trim();
+      }
+      if (typeof u.cameraModel === 'string' && u.cameraModel.trim()) {
+        target.cameraModel = u.cameraModel.trim();
+      }
+      if (Array.isArray(u.aiTags) && u.aiTags.length > 0) {
+        target.aiTags = Array.from(new Set([...target.aiTags, ...u.aiTags.map(String)])).slice(0, 12);
+      }
+      if (typeof u.aiCaption === 'string' && u.aiCaption.trim()) {
+        target.aiCaption = u.aiCaption.trim();
+      }
+      if (typeof u.aiCategory === 'string' && u.aiCategory.trim()) {
+        target.aiCategory = u.aiCategory.trim();
+      }
+      if (typeof u.aestheticScore === 'number' && Number.isFinite(u.aestheticScore)) {
+        target.aestheticScore = u.aestheticScore;
+      }
+      if (typeof u.highlightStartMs === 'number') {
+        target.highlightStartMs = Math.max(0, Math.round(u.highlightStartMs));
+      }
+      if (typeof u.highlightEndMs === 'number') {
+        target.highlightEndMs = Math.max(0, Math.round(u.highlightEndMs));
+      }
+      if (typeof u.is3DCapable === 'boolean') {
+        target.is3DCapable = u.is3DCapable;
+      }
+      if (Array.isArray(u.subjectBox) && u.subjectBox.length === 4) {
+        target.subjectBox = u.subjectBox as [number, number, number, number];
+      }
+      if (typeof u.aiIndexedAt === 'number') {
+        target.aiIndexedAt = u.aiIndexedAt;
+      }
+      applied++;
+    }
+
+    db.items = assignBurstGroups(db.items);
+    store.saveDatabase(db);
+    res.json({ ok: true, applied });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'AI sync failed.' });
+  }
 });
 
 app.delete('/api/companion/media/:dedupId', requireCompanionAuth, async (req: Request, res: Response) => {
@@ -452,6 +567,10 @@ app.get('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) =
     githubBranch: db.config.githubBranch,
     githubManifestPath: db.config.githubManifestPath,
     githubPat: db.config.githubPat,
+    aiEnabled: db.config.aiEnabled !== false,
+    aiApiBaseUrl: db.config.aiApiBaseUrl || DEFAULT_AI_BASE_URL,
+    aiApiKey: db.config.aiApiKey || '',
+    aiModel: db.config.aiModel || DEFAULT_AI_MODEL,
   };
 
   res.json({
@@ -469,8 +588,22 @@ app.get('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) =
       githubBranch: db.config.githubBranch,
       githubManifestPath: db.config.githubManifestPath,
       hasGithubPat: Boolean(db.config.githubPat),
+      aiEnabled: db.config.aiEnabled !== false,
+      aiApiBaseUrl: db.config.aiApiBaseUrl || DEFAULT_AI_BASE_URL,
+      aiModel: db.config.aiModel || DEFAULT_AI_MODEL,
+      hasAiApiKey: Boolean(db.config.aiApiKey?.trim() || process.env.AI_API_KEY),
     },
     pairingPayload,
+  });
+});
+
+app.get('/api/companion/ai-config', requireCompanionAuth, (_req: Request, res: Response) => {
+  const db = store.getDatabase();
+  res.json({
+    aiEnabled: db.config.aiEnabled !== false,
+    aiApiBaseUrl: db.config.aiApiBaseUrl || DEFAULT_AI_BASE_URL,
+    aiModel: db.config.aiModel || DEFAULT_AI_MODEL,
+    aiApiKey: db.config.aiApiKey || '',
   });
 });
 
@@ -504,6 +637,17 @@ app.put('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) =
     }
     if (typeof body.githubPat === 'string' && body.githubPat.trim()) {
       db.config.githubPat = body.githubPat.trim();
+    }
+
+    if (typeof body.aiEnabled === 'boolean') db.config.aiEnabled = body.aiEnabled;
+    if (typeof body.aiApiBaseUrl === 'string' && body.aiApiBaseUrl.trim()) {
+      db.config.aiApiBaseUrl = body.aiApiBaseUrl.trim().replace(/\/+$/, '');
+    }
+    if (typeof body.aiModel === 'string' && body.aiModel.trim()) {
+      db.config.aiModel = body.aiModel.trim();
+    }
+    if (typeof body.aiApiKey === 'string' && body.aiApiKey.trim()) {
+      db.config.aiApiKey = body.aiApiKey.trim();
     }
 
     store.saveDatabase(db);
@@ -739,45 +883,215 @@ app.post('/api/media/delete-batch', requireBrowserUnlocked, async (req: Request,
   }
 });
 
+async function indexSingleItemWithAi(dedupId: string) {
+  const masterKey = store.getMasterKey();
+  const db = store.getDatabase();
+  const item = db.items.find((i) => i.dedupId === dedupId);
+  if (!item) throw new Error('Media item not found.');
+
+  let frames: Array<{ timestampMs?: number; buffer: Buffer }> = [];
+  if (item.isVideo) {
+    const blobPath = store.blobPathFor(dedupId);
+    if (fs.existsSync(blobPath)) {
+      const tmpVid = path.join(store.tmpDir, `ai_vid_${dedupId.slice(0, 12)}.mp4`);
+      fs.mkdirSync(store.tmpDir, { recursive: true });
+      fs.writeFileSync(tmpVid, decryptMxdBuffer(fs.readFileSync(blobPath), masterKey));
+      try {
+        frames = await sampleVideoKeyframesFfmpeg(tmpVid, store.tmpDir, item.durationMs);
+      } finally {
+        try {
+          if (fs.existsSync(tmpVid)) fs.unlinkSync(tmpVid);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (frames.length === 0) {
+      const thumbPath = store.thumbPathFor(dedupId);
+      if (fs.existsSync(thumbPath)) {
+        const plainThumb = decryptMxdBuffer(fs.readFileSync(thumbPath), masterKey);
+        if (!plainThumb.subarray(0, 5).toString('utf8').includes('<svg')) {
+          frames = [{ timestampMs: 0, buffer: plainThumb }];
+        }
+      }
+    }
+  } else {
+    const thumbPath = store.thumbPathFor(dedupId);
+    const blobPath = store.blobPathFor(dedupId);
+    const targetPath = fs.existsSync(thumbPath) ? thumbPath : blobPath;
+    if (fs.existsSync(targetPath)) {
+      frames = [{ buffer: decryptMxdBuffer(fs.readFileSync(targetPath), masterKey) }];
+    }
+  }
+
+  if (frames.length === 0) {
+    throw new Error('Encrypted media frame not available for AI indexing.');
+  }
+
+  const metadata = await generateMediaAiMetadata(
+    frames,
+    !item.isVideo ? item.mimeType : 'image/jpeg',
+    item.originalFilename,
+    {
+      config: db.config,
+      isVideo: item.isVideo,
+      durationMs: item.durationMs,
+      placeName: item.placeName,
+    }
+  );
+
+  const freshDb = store.getDatabase();
+  const target = freshDb.items.find((i) => i.dedupId === dedupId)!;
+  target.aiCategory = metadata.category;
+  target.aiCaption = metadata.caption;
+  target.aiTags = Array.from(new Set([...target.aiTags, ...metadata.tags])).slice(0, 12);
+  target.aestheticScore = metadata.aestheticScore;
+  target.is3DCapable = metadata.is3DCapable;
+  target.subjectBox = metadata.subjectBox;
+  target.highlightStartMs = metadata.highlightStartMs;
+  target.highlightEndMs = metadata.highlightEndMs;
+  target.aiIndexedAt = Date.now();
+  store.saveDatabase(freshDb);
+  return target;
+}
+
 app.post('/api/media/:dedupId/ai-tag', requireBrowserUnlocked, async (req: Request, res: Response) => {
   try {
-    const masterKey = store.getMasterKey();
     const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
-    const db = store.getDatabase();
-    const item = db.items.find((i) => i.dedupId === dedupId);
-    if (!item) {
-      res.status(404).json({ error: 'Media item not found.' });
-      return;
-    }
-
-    const targetPath = !item.isVideo ? store.blobPathFor(dedupId) : store.thumbPathFor(dedupId);
-    if (!fs.existsSync(targetPath)) {
-      res.status(404).json({ error: 'Encrypted media file not found.' });
-      return;
-    }
-
-    const encrypted = fs.readFileSync(targetPath);
-    const plaintext = decryptMxdBuffer(encrypted, masterKey);
-
-    const metadata = await generateMediaAiMetadata(
-      plaintext,
-      !item.isVideo ? item.mimeType : 'image/jpeg',
-      item.originalFilename
-    );
-
-    const freshDb = store.getDatabase();
-    const target = freshDb.items.find((i) => i.dedupId === dedupId)!;
-    target.aiCategory = metadata.category;
-    target.aiCaption = metadata.caption;
-    target.aiTags = Array.from(new Set([...target.aiTags, ...metadata.tags]));
-    store.saveDatabase(freshDb);
-
+    const target = await indexSingleItemWithAi(dedupId);
     res.json({ item: target });
   } catch (err) {
     res.status(502).json({
       error: err instanceof Error ? err.message : 'AI metadata tagging failed.',
     });
   }
+});
+
+app.post('/api/metadata/backfill', requireBrowserUnlocked, async (_req: Request, res: Response) => {
+  try {
+    const result = await backfillVaultMetadata(store);
+    res.json({ ok: true, ...result, health: store.getHealth() });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Metadata backfill failed.' });
+  }
+});
+
+app.post('/api/ai/test', requireBrowserUnlocked, async (_req: Request, res: Response) => {
+  try {
+    const db = store.getDatabase();
+    const result = await testNemotronConnection(db.config);
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'AI endpoint test failed.' });
+  }
+});
+
+app.post('/api/ai/index-batch', requireBrowserUnlocked, async (req: Request, res: Response) => {
+  try {
+    const limit = Math.min(25, Math.max(1, Number(req.body?.limit ?? 10)));
+    const db = store.getDatabase();
+    const targets = db.items
+      .filter((i) => i.trashedAt === null && !i.aiIndexedAt)
+      .slice(0, limit);
+
+    let indexed = 0;
+    const errors: string[] = [];
+    for (const item of targets) {
+      try {
+        await indexSingleItemWithAi(item.dedupId);
+        indexed++;
+      } catch (err) {
+        errors.push(`${item.originalFilename}: ${err instanceof Error ? err.message : 'Failed'}`);
+      }
+    }
+    res.json({
+      indexed,
+      remaining: Math.max(
+        0,
+        store.getDatabase().items.filter((i) => i.trashedAt === null && !i.aiIndexedAt).length
+      ),
+      errors,
+    });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Batch AI indexing failed.' });
+  }
+});
+
+app.post('/api/ai/search', requireBrowserUnlocked, async (req: Request, res: Response) => {
+  try {
+    const query = String(req.body?.query ?? '').trim();
+    const db = store.getDatabase();
+    const knownTags = Array.from(
+      new Set(db.items.flatMap((i) => [...i.aiTags, i.aiCategory ?? '', i.placeName ?? '']).filter(Boolean))
+    );
+    const expanded = await expandNaturalSearchQuery(db.config, query, knownTags);
+    res.json(expanded);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'AI search failed.' });
+  }
+});
+
+app.get('/api/memories', requireBrowserUnlocked, (_req: Request, res: Response) => {
+  const db = store.getDatabase();
+  const memories = buildMemoryClusters(db.items);
+  res.json({ memories, tracks: MUSIC_TRACKS });
+});
+
+app.post('/api/memories/edl', requireBrowserUnlocked, async (req: Request, res: Response) => {
+  try {
+    const { dedupIds, title, prompt, trackId } = req.body ?? {};
+    const db = store.getDatabase();
+    const idSet = Array.isArray(dedupIds)
+      ? new Set(dedupIds.map((x) => String(x).trim().toLowerCase()))
+      : null;
+    const candidates = db.items.filter(
+      (i) => i.trashedAt === null && (!idSet || idSet.has(i.dedupId.toLowerCase()))
+    );
+    const edl = await generateDirectorEdlWithNemotron(db.config, candidates, {
+      title: typeof title === 'string' ? title : undefined,
+      prompt: typeof prompt === 'string' ? prompt : undefined,
+      trackId: typeof trackId === 'string' && trackId in MUSIC_TRACKS ? (trackId as TrackId) : undefined,
+    });
+    res.json({ edl });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to build reel EDL.' });
+  }
+});
+
+app.post('/api/memories/export-mp4', requireBrowserUnlocked, async (req: Request, res: Response) => {
+  try {
+    const { dedupIds, title, prompt, trackId, edl: providedEdl } = req.body ?? {};
+    const db = store.getDatabase();
+    let edl: AiDirectorEdl;
+    if (providedEdl && Array.isArray(providedEdl.clips)) {
+      edl = providedEdl as AiDirectorEdl;
+    } else {
+      const idSet = Array.isArray(dedupIds)
+        ? new Set(dedupIds.map((x) => String(x).trim().toLowerCase()))
+        : null;
+      const candidates = db.items.filter(
+        (i) => i.trashedAt === null && (!idSet || idSet.has(i.dedupId.toLowerCase()))
+      );
+      edl = await generateDirectorEdlWithNemotron(db.config, candidates, {
+        title: typeof title === 'string' ? title : undefined,
+        prompt: typeof prompt === 'string' ? prompt : undefined,
+        trackId: typeof trackId === 'string' && trackId in MUSIC_TRACKS ? (trackId as TrackId) : undefined,
+      });
+    }
+    const item = await renderAndVaultHighlightReel(store, edl);
+    res.status(201).json({ item, edl, health: store.getHealth() });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'MP4 reel export failed.' });
+  }
+});
+
+app.get('/api/audio/:trackFile', (req: Request, res: Response) => {
+  const raw = String(req.params.trackFile ?? 'song_sunflower').replace(/\.(mp3|wav)$/i, '');
+  const cleanId = (raw in MUSIC_TRACKS ? raw : 'song_sunflower') as TrackId;
+  const resolved = resolveTrackAudioBytes(cleanId);
+  res.setHeader('Content-Type', resolved.contentType);
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.send(resolved.buffer);
 });
 
 app.post('/api/scrubber/run', requireBrowserUnlocked, async (_req: Request, res: Response) => {

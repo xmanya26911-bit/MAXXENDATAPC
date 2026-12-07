@@ -281,10 +281,18 @@ export function MediaLightbox({
                       </>
                     )}
                   </p>
+                  {(item.placeName || item.cameraModel || item.is3DCapable || item.burstGroupId) && (
+                    <p className="text-zinc-400">
+                      {item.placeName ? `${item.placeName}` : ''}
+                      {item.cameraModel ? ` · ${item.cameraModel}` : ''}
+                      {item.is3DCapable ? ' · 3D Parallax Ready' : ''}
+                      {item.burstGroupId ? ' · Burst Sequence' : ''}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <p className="text-xs text-zinc-500">
-                  Run Gemini Vision indexing on the decrypted frame to generate searchable category tags.
+                  Run Nemotron 3 Nano Omni Vision indexing on the decrypted frame to generate searchable captions, tags, and highlight cues.
                 </p>
               )}
             </div>
