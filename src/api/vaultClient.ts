@@ -2,6 +2,7 @@ import type {
   AiDirectorEdl,
   MediaItem,
   MemoryCluster,
+  PcOtaStatusResponse,
   ScrubberReport,
   VaultHealth,
   VaultPairingPayload,
@@ -296,6 +297,9 @@ export interface SanitizedSettingsResponse {
     aiApiBaseUrl?: string;
     aiModel?: string;
     hasAiApiKey?: boolean;
+    otaServerUrl?: string;
+    hasOtaAccessKey?: boolean;
+    autoCheckUpdates?: boolean;
   };
   pairingPayload: VaultPairingPayload;
 }
@@ -322,6 +326,9 @@ export async function saveSettings(payload: {
   aiApiBaseUrl?: string;
   aiModel?: string;
   aiApiKey?: string;
+  otaServerUrl?: string;
+  otaAccessKey?: string;
+  autoCheckUpdates?: boolean;
 }): Promise<{ ok: boolean; health: VaultHealth }> {
   return apiFetch('/api/settings', {
     method: 'PUT',
@@ -400,4 +407,33 @@ export async function importSampleMedia(): Promise<{
   health: VaultHealth;
 }> {
   return apiFetch('/api/samples/import', { method: 'POST' });
+}
+
+export async function fetchOtaStatus(): Promise<PcOtaStatusResponse> {
+  return apiFetch('/api/ota/status');
+}
+
+export async function saveOtaConfig(payload: {
+  otaServerUrl: string;
+  otaAccessKey?: string;
+  autoCheckUpdates: boolean;
+}): Promise<{ ok: boolean; status: PcOtaStatusResponse }> {
+  return apiFetch('/api/ota/config', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function checkPcOtaUpdate(): Promise<{
+  updateAvailable: boolean;
+  status: PcOtaStatusResponse;
+}> {
+  return apiFetch('/api/ota/check', { method: 'POST' });
+}
+
+export async function installPcOtaUpdate(): Promise<{
+  ok: boolean;
+  status: PcOtaStatusResponse;
+}> {
+  return apiFetch('/api/ota/install', { method: 'POST' });
 }

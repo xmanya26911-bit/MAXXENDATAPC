@@ -46,6 +46,9 @@ const DEFAULT_CONFIG: VaultConfig = {
   aiApiBaseUrl: 'https://api.bluesminds.com/v1',
   aiApiKey: '',
   aiModel: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  otaServerUrl: 'https://maxxendata-ota.vercel.app',
+  otaAccessKey: '',
+  autoCheckUpdates: true,
 };
 
 export function writeJsonAtomic(filePath: string, data: unknown): void {

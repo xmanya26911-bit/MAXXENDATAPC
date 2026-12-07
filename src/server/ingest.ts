@@ -21,7 +21,7 @@ import {
   decryptMxdBuffer,
   encryptMxdBuffer,
 } from './crypto';
-import { sanitizeIdentifier } from './paths';
+import { resolveAppAssetPath, sanitizeIdentifier } from './paths';
 import { VaultStore, writeBufferAtomic } from './store';
 import { triggerBackgroundSync } from './sync';
 
@@ -657,7 +657,7 @@ export async function importSampleEncryptedMedia(store: VaultStore): Promise<{
   let skippedCount = 0;
 
   for (const sample of SAMPLE_ASSETS) {
-    const absPath = path.resolve(process.cwd(), sample.relPath);
+    const absPath = resolveAppAssetPath(sample.relPath);
     if (!fs.existsSync(absPath)) continue;
 
     const result = await ingestWebPlaintext(store, {

@@ -18,6 +18,9 @@ export interface VaultConfig {
   aiApiBaseUrl?: string;
   aiApiKey?: string;
   aiModel?: string;
+  otaServerUrl?: string;
+  otaAccessKey?: string;
+  autoCheckUpdates?: boolean;
 }
 
 export interface KeyMeta {
@@ -192,4 +195,43 @@ export interface VaultPairingPayload {
   aiApiBaseUrl?: string;
   aiApiKey?: string;
   aiModel?: string;
+  otaUrl?: string;
+  otaAccessKey?: string;
+}
+
+export interface PcBuildMeta {
+  versionCode: number;
+  versionName: string;
+  isPackagedExe: boolean;
+  executablePath: string;
+}
+
+export interface OtaReleaseInfo {
+  platform?: 'android' | 'pc';
+  versionCode: number;
+  versionName: string;
+  sha256: string;
+  sizeBytes: number;
+  fileName: string;
+  exeName?: string;
+  tagName: string;
+  releaseNotes: string;
+  publishedAt: string;
+  commitSha: string;
+  downloadUrl: string;
+}
+
+export interface PcOtaStatusResponse {
+  current: PcBuildMeta;
+  otaServerUrl: string;
+  hasOtaAccessKey: boolean;
+  autoCheckUpdates: boolean;
+  checking: boolean;
+  downloading: boolean;
+  downloadProgress: number;
+  phase: 'idle' | 'checking' | 'downloading' | 'verifying' | 'restarting' | 'downloaded' | 'error';
+  availableRelease: OtaReleaseInfo | null;
+  lastCheckedAt: number | null;
+  downloadedFilePath: string | null;
+  error: string | null;
 }

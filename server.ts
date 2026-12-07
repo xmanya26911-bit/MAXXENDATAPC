@@ -3,7 +3,6 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import {
   DEFAULT_AI_BASE_URL,
   DEFAULT_AI_MODEL,
@@ -21,7 +20,12 @@ import {
   importSampleEncryptedMedia,
   ingestWebPlaintext,
 } from './src/server/ingest';
-import { sanitizeIdentifier } from './src/server/paths';
+import {
+  DEFAULT_PC_OTA_SERVER_URL,
+  PcOtaUpdaterManager,
+  sanitizeOtaFeedOrigin,
+} from './src/server/otaUpdater';
+import { resolveAppAssetPath, sanitizeIdentifier } from './src/server/paths';
 import { renderAndVaultHighlightReel } from './src/server/reelExporter';
 import { runBitRotScrubber } from './src/server/scrubber';
 import { SERVER_VERSION, VaultStore, writeBufferAtomic } from './src/server/store';
@@ -43,6 +47,32 @@ import { buildMemoryClusters, MUSIC_TRACKS, type TrackId } from './src/utils/mem
 
 const app = express();
 const store = new VaultStore();
+const otaManager = new PcOtaUpdaterManager();
+let shutdownHandler: (() => void) | undefined;
+
+export function setServerShutdownHandler(fn: (() => void) | undefined): void {
+  shutdownHandler = fn;
+}
+
+function getSafeOtaConfig(): Partial<VaultConfig> | null {
+  try {
+    if (store.isUnlocked()) {
+      return store.getDatabase().config;
+    }
+  } catch {
+    // vault locked or uninitialized
+  }
+  return {
+    otaServerUrl: process.env.OTA_SERVER_URL || DEFAULT_PC_OTA_SERVER_URL,
+    otaAccessKey: process.env.OTA_ACCESS_KEY || '',
+    autoCheckUpdates: true,
+  };
+}
+
+function isLoopbackRequest(req: Request): boolean {
+  const addr = String(req.socket?.remoteAddress || req.ip || '').trim();
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
 
 // Periodic 60-day trash cleanup and stale tmp directory maintenance
 setInterval(() => {
@@ -571,6 +601,8 @@ app.get('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) =
     aiApiBaseUrl: db.config.aiApiBaseUrl || DEFAULT_AI_BASE_URL,
     aiApiKey: db.config.aiApiKey || '',
     aiModel: db.config.aiModel || DEFAULT_AI_MODEL,
+    otaUrl: db.config.otaServerUrl || DEFAULT_PC_OTA_SERVER_URL,
+    otaAccessKey: db.config.otaAccessKey || '',
   };
 
   res.json({
@@ -592,6 +624,9 @@ app.get('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) =
       aiApiBaseUrl: db.config.aiApiBaseUrl || DEFAULT_AI_BASE_URL,
       aiModel: db.config.aiModel || DEFAULT_AI_MODEL,
       hasAiApiKey: Boolean(db.config.aiApiKey?.trim() || process.env.AI_API_KEY),
+      otaServerUrl: db.config.otaServerUrl || DEFAULT_PC_OTA_SERVER_URL,
+      hasOtaAccessKey: Boolean(db.config.otaAccessKey),
+      autoCheckUpdates: db.config.autoCheckUpdates !== false,
     },
     pairingPayload,
   });
@@ -648,6 +683,16 @@ app.put('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) =
     }
     if (typeof body.aiApiKey === 'string' && body.aiApiKey.trim()) {
       db.config.aiApiKey = body.aiApiKey.trim();
+    }
+
+    if (typeof body.otaServerUrl === 'string' && body.otaServerUrl.trim()) {
+      db.config.otaServerUrl = sanitizeOtaFeedOrigin(body.otaServerUrl);
+    }
+    if (typeof body.otaAccessKey === 'string' && body.otaAccessKey.trim()) {
+      db.config.otaAccessKey = body.otaAccessKey.trim();
+    }
+    if (typeof body.autoCheckUpdates === 'boolean') {
+      db.config.autoCheckUpdates = body.autoCheckUpdates;
     }
 
     store.saveDatabase(db);
@@ -1178,32 +1223,111 @@ app.post('/api/samples/import', requireBrowserUnlocked, async (_req: Request, re
   }
 });
 
-async function startServer(): Promise<void> {
-  const port = Number(process.env.PORT || 3000);
+// =========================================================================
+// 3. Windows PC Desktop App Auto-Updater (Vercel OTA -> GitHub Releases)
+// =========================================================================
+
+app.get('/api/ota/status', (req: Request, res: Response) => {
+  if (!store.isUnlocked() && !isLoopbackRequest(req)) {
+    res.status(401).json({ error: 'Vault is locked.' });
+    return;
+  }
+  res.json(otaManager.getStatus(getSafeOtaConfig()));
+});
+
+app.put('/api/ota/config', requireBrowserUnlocked, (req: Request, res: Response) => {
+  try {
+    const { otaServerUrl, otaAccessKey, autoCheckUpdates } = (req.body ?? {}) as {
+      otaServerUrl?: string;
+      otaAccessKey?: string;
+      autoCheckUpdates?: boolean;
+    };
+    const db = store.getDatabase();
+    if (typeof otaServerUrl === 'string') {
+      db.config.otaServerUrl = sanitizeOtaFeedOrigin(otaServerUrl);
+    }
+    if (typeof otaAccessKey === 'string' && otaAccessKey.trim()) {
+      db.config.otaAccessKey = otaAccessKey.trim();
+    }
+    if (typeof autoCheckUpdates === 'boolean') {
+      db.config.autoCheckUpdates = autoCheckUpdates;
+    }
+    store.saveDatabase(db);
+    res.json({ ok: true, status: otaManager.getStatus(db.config) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid OTA config.' });
+  }
+});
+
+app.post('/api/ota/check', async (req: Request, res: Response) => {
+  if (!store.isUnlocked() && !isLoopbackRequest(req)) {
+    res.status(401).json({ error: 'Vault is locked.' });
+    return;
+  }
+  try {
+    const result = await otaManager.checkForUpdate(getSafeOtaConfig());
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'OTA update check failed.',
+      status: otaManager.getStatus(getSafeOtaConfig()),
+    });
+  }
+});
+
+app.post('/api/ota/install', async (req: Request, res: Response) => {
+  if (!store.isUnlocked() && !isLoopbackRequest(req)) {
+    res.status(401).json({ error: 'Vault is locked.' });
+    return;
+  }
+  try {
+    const cfg = getSafeOtaConfig();
+    const status = await otaManager.downloadAndInstall(cfg, store.tmpDir, shutdownHandler);
+    res.json({ ok: true, status });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'PC OTA download/install failed.',
+      status: otaManager.getStatus(getSafeOtaConfig()),
+    });
+  }
+});
+
+export async function startVaultServer(options?: {
+  port?: number;
+  host?: string;
+}): Promise<{ port: number; server: ReturnType<typeof app.listen> }> {
+  const port = Number(options?.port ?? process.env.PORT ?? 3000);
+  const host = options?.host || '0.0.0.0';
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const distDir = resolveAppAssetPath('dist');
     app.use(express.static(distDir));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
-    console.log(
-      `MAXXENDATA PC Vault (${SERVER_VERSION}) listening on http://0.0.0.0:${port} | Root: ${store.rootDir} (${store.environment})`
-    );
+  return await new Promise((resolve) => {
+    const httpServer = app.listen(port, host, () => {
+      console.log(
+        `MAXXENDATA PC Vault (${SERVER_VERSION}) listening on http://${host}:${port} | Root: ${store.rootDir} (${store.environment})`
+      );
+      resolve({ port, server: httpServer });
+    });
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start MAXXENDATA PC Vault server:', err);
-  process.exit(1);
-});
+if (process.env.MAXXENDATA_NO_AUTOSTART !== '1') {
+  startVaultServer().catch((err) => {
+    console.error('Failed to start MAXXENDATA PC Vault server:', err);
+    process.exit(1);
+  });
+}

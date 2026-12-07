@@ -1,5 +1,5 @@
 import fs from 'fs';
-import path from 'path';
+import { resolveAppAssetPath } from './paths';
 import { MUSIC_TRACKS, type TrackId } from '../utils/memories';
 
 const SAMPLE_RATE = 22050;
@@ -127,15 +127,16 @@ export function resolveTrackAudioBytes(trackId: TrackId): {
   contentType: string;
 } {
   const cleanId: TrackId = trackId in MUSIC_TRACKS ? trackId : 'song_sunflower';
-  const mp3Path = path.resolve(process.cwd(), 'assets', 'audio', `${cleanId}.mp3`);
+  const mp3Path = resolveAppAssetPath('assets', 'audio', `${cleanId}.mp3`);
   if (fs.existsSync(mp3Path)) {
     return { buffer: fs.readFileSync(mp3Path), ext: 'mp3', contentType: 'audio/mpeg' };
   }
-  const b64Path = path.resolve(process.cwd(), 'assets', 'audio_b64', `${cleanId}.mp3.b64`);
+  const b64Path = resolveAppAssetPath('assets', 'audio_b64', `${cleanId}.mp3.b64`);
   if (fs.existsSync(b64Path)) {
     const decoded = Buffer.from(fs.readFileSync(b64Path, 'ascii'), 'base64');
     try {
-      fs.mkdirSync(path.dirname(mp3Path), { recursive: true });
+      const targetDir = mp3Path.slice(0, Math.max(mp3Path.lastIndexOf('/'), mp3Path.lastIndexOf('\\')));
+      if (targetDir) fs.mkdirSync(targetDir, { recursive: true });
       fs.writeFileSync(mp3Path, decoded);
     } catch {
       // non-fatal read-only disk fallback

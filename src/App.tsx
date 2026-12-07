@@ -14,15 +14,18 @@ import {
 } from 'lucide-react';
 import {
   buildMemoryEdl,
+  checkPcOtaUpdate,
   expandAiSearch,
   exportMemoryReelMp4,
   fetchAuthStatus,
   fetchHfSyncStatus,
   fetchMemories,
+  fetchOtaStatus,
   fetchTimeline,
   getSessionToken,
   importSampleMedia,
   indexVaultAiBatch,
+  installPcOtaUpdate,
   lockVault,
   purgeMediaBatchPermanently,
   purgeMediaPermanently,
@@ -40,11 +43,12 @@ import { IntegrityScrubberView } from './components/IntegrityScrubberView';
 import { MediaLightbox } from './components/MediaLightbox';
 import { MemoriesSection } from './components/MemoriesSection';
 import { MemoryPlayerModal } from './components/MemoryPlayerModal';
+import { OtaUpdateModal } from './components/OtaUpdateModal';
 import { PairAndroidModal } from './components/PairAndroidModal';
 import { SyncSettingsView } from './components/SyncSettingsView';
 import { TrashView } from './components/TrashView';
 import { VaultAuthScreen } from './components/VaultAuthScreen';
-import type { AiDirectorEdl, MediaItem, MemoryCluster, VaultHealth } from './types/vault';
+import type { AiDirectorEdl, MediaItem, MemoryCluster, PcOtaStatusResponse, VaultHealth } from './types/vault';
 import { filterMediaItems, formatBytes } from './utils/vaultHelpers';
 
 type ActiveTab = 'timeline' | 'albums' | 'integrity' | 'sync' | 'trash';
@@ -81,6 +85,8 @@ export default function App() {
   const [backfillingMeta, setBackfillingMeta] = useState(false);
   const [buildingReel, setBuildingReel] = useState(false);
   const [aiExpandedTerms, setAiExpandedTerms] = useState<string[] | null>(null);
+  const [otaStatus, setOtaStatus] = useState<PcOtaStatusResponse | null>(null);
+  const [otaDismissed, setOtaDismissed] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -125,6 +131,58 @@ export default function App() {
       })
       .finally(() => setLoadingAuth(false));
   }, []);
+
+  // Silent PC OTA check on launch & listener for Settings -> Check for PC Update
+  useEffect(() => {
+    let active = true;
+    fetchOtaStatus()
+      .then((st) => {
+        if (!active) return;
+        setOtaStatus(st);
+        if (st.autoCheckUpdates) {
+          checkPcOtaUpdate()
+            .then((res) => {
+              if (active) setOtaStatus(res.status);
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+
+    const onOtaUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<PcOtaStatusResponse>).detail;
+      if (detail) {
+        setOtaStatus(detail);
+        setOtaDismissed(false);
+      }
+    };
+    window.addEventListener('maxxendata-ota-status', onOtaUpdate);
+    return () => {
+      active = false;
+      window.removeEventListener('maxxendata-ota-status', onOtaUpdate);
+    };
+  }, []);
+
+  async function handleInstallPcOta() {
+    let timer: ReturnType<typeof setInterval> | null = null;
+    setOtaStatus((prev) => (prev ? { ...prev, downloading: true, phase: 'downloading', error: null } : prev));
+    timer = setInterval(() => {
+      fetchOtaStatus().then(setOtaStatus).catch(() => {});
+    }, 350);
+    try {
+      const res = await installPcOtaUpdate();
+      setOtaStatus(res.status);
+      if (res.status.phase === 'downloaded' && res.status.downloadedFilePath) {
+        showNotice('ok', `Verified update saved: ${res.status.downloadedFilePath}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'OTA update failed.';
+      setOtaStatus((prev) => (prev ? { ...prev, downloading: false, phase: 'error', error: msg } : prev));
+      showNotice('err', msg);
+    } finally {
+      if (timer) clearInterval(timer);
+    }
+  }
 
   useEffect(() => {
     if (health?.unlocked && hasSession) {
@@ -492,7 +550,18 @@ export default function App() {
   }
 
   if (!health.unlocked || !hasSession) {
-    return <VaultAuthScreen health={health} onAuthenticated={handleAuthenticated} />;
+    return (
+      <>
+        <VaultAuthScreen health={health} onAuthenticated={handleAuthenticated} />
+        {otaStatus?.availableRelease && !otaDismissed && (
+          <OtaUpdateModal
+            status={otaStatus}
+            onDismiss={() => setOtaDismissed(true)}
+            onInstall={handleInstallPcOta}
+          />
+        )}
+      </>
+    );
   }
 
   const pcLabel = health.environment === 'windows-d' ? 'PC (D:\\)' : 'PC Vault';
@@ -956,6 +1025,14 @@ export default function App() {
       )}
 
       {showQrModal && <PairAndroidModal onClose={() => setShowQrModal(false)} />}
+
+      {otaStatus?.availableRelease && !otaDismissed && (
+        <OtaUpdateModal
+          status={otaStatus}
+          onDismiss={() => setOtaDismissed(true)}
+          onInstall={handleInstallPcOta}
+        />
+      )}
     </div>
   );
 }

@@ -111,3 +111,26 @@ export function getDiskSpace(rootDir: string): { freeBytes: number; totalBytes: 
     return { freeBytes: 0, totalBytes: 0 };
   }
 }
+
+/**
+ * Resolves static/bundled assets (dist/, assets/audio/, src/assets/) reliably across
+ * dev `tsx server.ts`, `dist-server/server.cjs`, and packaged Electron `.exe`.
+ */
+export function resolveAppAssetPath(...segments: string[]): string {
+  const candidates = [
+    process.env.MAXXENDATA_APP_ROOT?.trim(),
+    (process as unknown as { resourcesPath?: string }).resourcesPath,
+    process.cwd(),
+    path.resolve(__dirname, '..', '..'),
+    path.resolve(__dirname, '..'),
+    __dirname,
+  ].filter((x): x is string => Boolean(x));
+
+  for (const base of candidates) {
+    const candidate = path.resolve(base, ...segments);
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return path.resolve(process.env.MAXXENDATA_APP_ROOT?.trim() || process.cwd(), ...segments);
+}
