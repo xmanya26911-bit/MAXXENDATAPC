@@ -144,7 +144,7 @@ export function SyncSettingsView({
           role="status"
           className={`rounded-xl border px-4 py-3 text-xs ${
             feedback.type === 'ok'
-              ? 'border-emerald-500/30 bg-emerald-950/25 text-emerald-200'
+              ? 'border-white/25 bg-[#09090B] text-white'
               : 'border-red-500/30 bg-red-950/30 text-red-200'
           }`}
         >
@@ -152,10 +152,10 @@ export function SyncSettingsView({
         </div>
       )}
 
-      <section className="rounded-2xl border border-[#27272A] bg-[#121216] p-6 space-y-4">
+      <section className="rounded-2xl border border-white/15 bg-[#09090B] p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
-            <HardDrive className="w-5 h-5 text-blue-400 mt-0.5 shrink-0" />
+            <HardDrive className="w-5 h-5 text-white mt-0.5 shrink-0" />
             <div>
               <h3 className="text-base font-semibold text-white">
                 Layer 2 — Local Storage Root ({health.environment === 'windows-d' ? 'D:\\MAXXENDATA' : 'Sandbox'})
@@ -169,25 +169,25 @@ export function SyncSettingsView({
           <button
             type="button"
             onClick={onLinkLocalFolder}
-            className="inline-flex items-center gap-2 rounded-lg border border-[#27272A] bg-[#1A1A20] px-3.5 py-2 text-xs font-medium text-zinc-100 hover:bg-[#24242D] transition-colors cursor-pointer shrink-0"
+            className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-[#121216] px-3.5 py-2 text-xs font-medium text-zinc-100 hover:bg-[#1c1c21] transition-colors cursor-pointer shrink-0"
           >
-            <FolderOpen className="w-4 h-4 text-amber-400" />
+            <FolderOpen className="w-4 h-4 text-zinc-200" />
             <span>Link Local D:\MAXXENDATA Folder</span>
           </button>
         </div>
 
         {linkedFolderName && (
-          <p className="text-xs text-emerald-300 font-mono">
+          <p className="text-xs text-white font-mono">
             Browser File System Access linked: {linkedFolderName}
           </p>
         )}
-        {linkedFolderNotice && <p className="text-xs text-amber-300">{linkedFolderNotice}</p>}
+        {linkedFolderNotice && <p className="text-xs text-zinc-300">{linkedFolderNotice}</p>}
       </section>
 
       <form onSubmit={handleSave} className="space-y-6">
-        <section className="rounded-2xl border border-[#27272A] bg-[#121216] p-6 space-y-3">
+        <section className="rounded-2xl border border-white/15 bg-[#09090B] p-6 space-y-3">
           <div className="flex items-center gap-2.5">
-            <Shield className="w-5 h-5 text-blue-400" />
+            <Shield className="w-5 h-5 text-white" />
             <h3 className="text-base font-semibold text-white">
               Layer 1 &amp; 2 — Android Companion Auth (<span className="font-mono text-sm">pcToken</span>)
             </h3>
@@ -203,7 +203,7 @@ export function SyncSettingsView({
                 value={pcToken}
                 onChange={(e) => setPcToken(e.target.value)}
                 placeholder="Optional Bearer token for PcVaultClient.kt"
-                className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-white focus:outline-none"
               />
             </div>
             <div>
@@ -214,7 +214,7 @@ export function SyncSettingsView({
                 id="autolock-select"
                 value={autoLockMinutes}
                 onChange={(e) => setAutoLockMinutes(Number(e.target.value))}
-                className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white focus:border-white focus:outline-none"
               >
                 <option value={5}>5 minutes</option>
                 <option value={15}>15 minutes</option>
@@ -228,9 +228,9 @@ export function SyncSettingsView({
 
         <div>
           {/* Layer 3: Hugging Face Storage Bucket (S3) */}
-          <section className="rounded-2xl border border-[#27272A] bg-[#121216] p-6 space-y-4">
+          <section className="rounded-2xl border border-white/15 bg-[#09090B] p-6 space-y-4">
             <div className="flex items-center gap-2.5">
-              <Cloud className="w-5 h-5 text-amber-400" />
+              <Cloud className="w-5 h-5 text-white" />
               <h3 className="text-base font-semibold text-white">
                 Layer 3 — Hugging Face Storage Bucket (S3)
               </h3>
@@ -246,7 +246,7 @@ export function SyncSettingsView({
                     value={hfBucket}
                     onChange={(e) => setHfBucket(e.target.value)}
                     placeholder="maxxendata-vault"
-                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white placeholder-zinc-600 focus:border-white focus:outline-none"
                   />
                 </div>
                 <div>
@@ -257,7 +257,7 @@ export function SyncSettingsView({
                     value={hfPrefix}
                     onChange={(e) => setHfPrefix(e.target.value)}
                     placeholder="maxxendata"
-                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-white focus:outline-none"
                   />
                 </div>
               </div>
@@ -270,7 +270,7 @@ export function SyncSettingsView({
                     value={hfEndpoint}
                     onChange={(e) => setHfEndpoint(e.target.value)}
                     placeholder="https://<namespace>.s3.hf.co"
-                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-white focus:outline-none"
                   />
                 </div>
                 <div>
@@ -281,7 +281,7 @@ export function SyncSettingsView({
                     value={hfRegion}
                     onChange={(e) => setHfRegion(e.target.value)}
                     placeholder="us-east-1"
-                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-white focus:outline-none"
                   />
                 </div>
               </div>
@@ -293,7 +293,7 @@ export function SyncSettingsView({
                   value={hfAccessKey}
                   onChange={(e) => setHfAccessKey(e.target.value)}
                   placeholder="HFAK..."
-                  className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-white focus:outline-none"
                 />
               </div>
               <div>
@@ -306,7 +306,7 @@ export function SyncSettingsView({
                   value={hfSecretKey}
                   onChange={(e) => setHfSecretKey(e.target.value)}
                   placeholder={hasHfSecretKey ? '••••••••••••••••' : 'Enter S3 secret access key'}
-                  className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-white focus:outline-none"
                 />
               </div>
             </div>
@@ -321,9 +321,9 @@ export function SyncSettingsView({
                     return `HF Bucket sync complete: ${res.uploaded} uploaded, ${res.failed.length} failed.`;
                   })
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-[#24242D] disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#121216] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-[#1d1d22] disabled:opacity-50 cursor-pointer"
               >
-                <UploadCloud className="w-3.5 h-3.5 text-blue-400" />
+                <UploadCloud className="w-3.5 h-3.5 text-white" />
                 <span>{busyAction === 'hf-sync' ? 'Syncing...' : 'Sync Pending Blobs'}</span>
               </button>
 
@@ -336,9 +336,9 @@ export function SyncSettingsView({
                     return `Indexed ${res.indexed ?? res.restored} items (${res.skippedExisting ?? 0} already indexed). Full originals caching to D:\\ in background.${res.errors.length ? ` (${res.errors.length} errors)` : ''}`;
                   })
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-[#24242D] disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#121216] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-[#1d1d22] disabled:opacity-50 cursor-pointer"
               >
-                <DownloadCloud className="w-3.5 h-3.5 text-emerald-400" />
+                <DownloadCloud className="w-3.5 h-3.5 text-white" />
                 <span>{busyAction === 'hf-restore' ? 'Restoring...' : 'Restore Missing Files from HF Bucket'}</span>
               </button>
             </div>
@@ -346,10 +346,10 @@ export function SyncSettingsView({
         </div>
 
         {/* AI Studio Engine (Nemotron Omni Vision & Memories Director) */}
-        <section className="rounded-2xl border border-[#27272A] bg-[#121216] p-6 space-y-4">
+        <section className="rounded-2xl border border-white/15 bg-[#09090B] p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <Sparkles className="w-5 h-5 text-blue-400" />
+              <Sparkles className="w-5 h-5 text-white" />
               <div>
                 <h3 className="text-base font-semibold text-white">
                   AI Memories &amp; Vision Studio (Nemotron 3 Nano Omni)
@@ -364,7 +364,7 @@ export function SyncSettingsView({
                 type="checkbox"
                 checked={aiEnabled}
                 onChange={(e) => setAiEnabled(e.target.checked)}
-                className="rounded border-[#27272A] bg-[#09090B]"
+                className="rounded border-white/20 bg-black accent-white"
               />
               <span>Enable AI Vision</span>
             </label>
@@ -379,7 +379,7 @@ export function SyncSettingsView({
                 value={aiApiBaseUrl}
                 onChange={(e) => setAiApiBaseUrl(e.target.value)}
                 placeholder="https://api.bluesminds.com/v1"
-                className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
               />
             </div>
             <div>
@@ -390,7 +390,7 @@ export function SyncSettingsView({
                 value={aiModel}
                 onChange={(e) => setAiModel(e.target.value)}
                 placeholder="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
-                className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
               />
             </div>
           </div>
@@ -406,7 +406,7 @@ export function SyncSettingsView({
                 value={aiApiKey}
                 onChange={(e) => setAiApiKey(e.target.value)}
                 placeholder={hasAiApiKey ? '••••••••••••••••' : 'sk-...'}
-                className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-white focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
               />
             </div>
             <button
@@ -418,7 +418,7 @@ export function SyncSettingsView({
                   return `Nemotron connected: ${res.model} (${res.latencyMs}ms)`;
                 })
               }
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-600/20 px-4 py-2 text-xs font-medium text-blue-200 hover:bg-blue-600/30 disabled:opacity-50 cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-4 py-2 text-xs font-medium text-white hover:bg-white/20 disabled:opacity-50 cursor-pointer shrink-0"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>{busyAction === 'ai-test' ? 'Testing…' : 'Test AI Connection'}</span>
@@ -430,7 +430,7 @@ export function SyncSettingsView({
           <button
             type="submit"
             disabled={busyAction !== null}
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50 transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-white px-5 py-2.5 text-xs font-semibold text-black hover:bg-zinc-200 disabled:opacity-50 transition-colors cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
             <span>{busyAction === 'save' ? 'Saving...' : 'Save Configuration'}</span>

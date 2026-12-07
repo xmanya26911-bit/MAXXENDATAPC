@@ -139,7 +139,7 @@ export function GalleryTimeline({
               type="button"
               disabled={restoringHf}
               onClick={onRestoreFromHf}
-              className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-lg border border-white/25 bg-[#121216] px-4 py-2 text-sm font-medium text-white hover:bg-[#1e1e24] disabled:opacity-50 transition-colors cursor-pointer"
             >
               <CloudDownload className="w-4 h-4" />
               <span>{restoringHf ? 'Pulling from HF Bucket...' : 'Pull from HF Bucket'}</span>
@@ -148,7 +148,7 @@ export function GalleryTimeline({
           <button
             type="button"
             onClick={onTriggerUpload}
-            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-zinc-200 transition-colors cursor-pointer"
           >
             <Upload className="w-4 h-4" />
             <span>Upload Media</span>
@@ -157,9 +157,9 @@ export function GalleryTimeline({
             type="button"
             disabled={importingSamples}
             onClick={onImportSamples}
-            className="inline-flex items-center gap-2 rounded-lg border border-[#27272A] bg-[#1A1A20] px-4 py-2 text-sm font-medium text-zinc-200 hover:bg-[#23232B] disabled:opacity-50 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-[#121216] px-4 py-2 text-sm font-medium text-zinc-200 hover:bg-[#1d1d22] disabled:opacity-50 transition-colors cursor-pointer"
           >
-            <Sparkles className="w-4 h-4 text-amber-400" />
+            <Sparkles className="w-4 h-4 text-white" />
             <span>{importingSamples ? 'Encrypting Samples...' : 'Load 4 Sample Photos'}</span>
           </button>
         </div>
@@ -170,7 +170,7 @@ export function GalleryTimeline({
   return (
     <div className="space-y-8">
       {onDeleteBatch && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#27272A] bg-[#121216] px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/15 bg-[#09090B] px-4 py-2.5 text-xs">
           {!selectionMode ? (
             <>
               <span className="text-zinc-400">
@@ -179,9 +179,9 @@ export function GalleryTimeline({
               <button
                 type="button"
                 onClick={() => setSelectionMode(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-1.5 font-medium text-zinc-200 hover:bg-[#22222A] cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#141418] px-3 py-1.5 font-medium text-zinc-200 hover:bg-[#1f1f25] cursor-pointer"
               >
-                <CheckSquare className="w-3.5 h-3.5 text-blue-400" />
+                <CheckSquare className="w-3.5 h-3.5 text-white" />
                 <span>Select Photos / Videos</span>
               </button>
             </>
@@ -195,14 +195,14 @@ export function GalleryTimeline({
                     setConfirmBatchDelete(false);
                     setSelectedIds(new Set(items.map((i) => i.dedupId)));
                   }}
-                  className="rounded-md border border-[#27272A] bg-[#1A1A20] px-2.5 py-1 text-zinc-200 hover:bg-[#23232B] cursor-pointer"
+                  className="rounded-md border border-white/15 bg-[#141418] px-2.5 py-1 text-zinc-200 hover:bg-[#1f1f25] cursor-pointer"
                 >
                   Select All ({items.length})
                 </button>
                 <button
                   type="button"
                   onClick={exitSelectionMode}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#27272A] bg-[#1A1A20] px-2.5 py-1 text-zinc-300 hover:text-white cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-[#141418] px-2.5 py-1 text-zinc-300 hover:text-white cursor-pointer"
                 >
                   <X className="w-3 h-3" />
                   <span>Cancel</span>
@@ -218,7 +218,7 @@ export function GalleryTimeline({
                       await onCreateReelBatch(chosen);
                       exitSelectionMode();
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-600/20 px-3 py-1.5 font-medium text-blue-200 hover:bg-blue-600/35 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 font-semibold text-black hover:bg-zinc-200 cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Create AI Reel ({selectedIds.size})</span>
@@ -273,16 +273,16 @@ export function GalleryTimeline({
               return (
               <article
                 key={item.dedupId}
-                className={`group relative rounded-xl border overflow-hidden flex flex-col bg-[#121216] transition-colors ${
-                  isSelected ? 'border-blue-500 ring-2 ring-blue-500/40' : 'border-[#27272A]'
+                className={`group relative rounded-xl border overflow-hidden flex flex-col bg-[#09090B] transition-colors ${
+                  isSelected ? 'border-white ring-2 ring-white/40' : 'border-white/15'
                 }`}
               >
-                <div className="relative aspect-[4/3] bg-[#09090B] overflow-hidden">
+                <div className="relative aspect-[4/3] bg-black overflow-hidden">
                   <button
                     type="button"
                     onClick={() => (selectionMode ? toggleSelection(item.dedupId) : onSelect(item))}
                     aria-label={selectionMode ? `Toggle select ${item.originalFilename}` : `Inspect ${item.originalFilename}`}
-                    className="w-full h-full block text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    className="w-full h-full block text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
                   >
                     <MediaCardThumb item={item} />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent opacity-80 group-hover:opacity-95 transition-opacity" />
@@ -291,10 +291,10 @@ export function GalleryTimeline({
                   {selectionMode ? (
                     <div className="absolute top-2.5 left-2.5 pointer-events-none">
                       <span
-                        className={`inline-flex items-center justify-center w-6 h-6 rounded-full border text-white ${
+                        className={`inline-flex items-center justify-center w-6 h-6 rounded-full border ${
                           isSelected
-                            ? 'bg-blue-600 border-blue-400'
-                            : 'bg-black/60 border-zinc-400/70'
+                            ? 'bg-white border-white text-black'
+                            : 'bg-black/70 border-zinc-400/70 text-white'
                         }`}
                       >
                         {isSelected && <Check className="w-3.5 h-3.5" />}
@@ -335,8 +335,8 @@ export function GalleryTimeline({
                       }
                       className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
                         item.favorite
-                          ? 'bg-rose-600/90 border-rose-400/40 text-white'
-                          : 'bg-[#09090B]/75 border-[#27272A] text-zinc-300 hover:text-white'
+                          ? 'bg-white border-white text-black'
+                          : 'bg-black/75 border-white/15 text-zinc-300 hover:text-white'
                       }`}
                     >
                       <Heart className={`w-3.5 h-3.5 ${item.favorite ? 'fill-current' : ''}`} />
@@ -344,13 +344,13 @@ export function GalleryTimeline({
                   </div>
 
                   {item.isVideo && (
-                    <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-md bg-[#09090B]/85 border border-[#27272A] px-2 py-0.5 text-[11px] font-mono text-zinc-200 pointer-events-none">
-                      <Film className="w-3 h-3 text-blue-400" />
+                    <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-md bg-black/85 border border-white/15 px-2 py-0.5 text-[11px] font-mono text-white pointer-events-none">
+                      <Film className="w-3 h-3 text-white" />
                       <span>VIDEO</span>
                     </span>
                   )}
                   {!item.isVideo && (item.is3DCapable || item.burstGroupId) && (
-                    <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-md bg-[#09090B]/85 border border-[#27272A] px-2 py-0.5 text-[10px] font-mono text-blue-300 pointer-events-none">
+                    <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-md bg-black/85 border border-white/15 px-2 py-0.5 text-[10px] font-mono text-zinc-100 pointer-events-none">
                       <span>{item.burstGroupId ? 'BURST' : '3D'}</span>
                     </span>
                   )}
@@ -362,7 +362,7 @@ export function GalleryTimeline({
                       {item.placeName && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="text-blue-200 truncate">{item.placeName}</span>
+                          <span className="text-zinc-200 truncate">{item.placeName}</span>
                         </>
                       )}
                       <span aria-hidden="true">·</span>

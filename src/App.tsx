@@ -485,7 +485,7 @@ export default function App() {
 
   if (loadingAuth || !health) {
     return (
-      <div className="min-h-screen bg-[#09090B] text-zinc-400 flex items-center justify-center text-sm">
+      <div className="min-h-screen bg-black text-zinc-400 flex items-center justify-center text-sm">
         Initializing MAXXENDATA PC Vault…
       </div>
     );
@@ -500,7 +500,7 @@ export default function App() {
 
   return (
     <div
-      className="min-h-screen bg-[#09090B] text-[#F4F4F5] flex flex-col"
+      className="min-h-screen bg-black text-[#F4F4F5] flex flex-col"
       onDragOver={(e) => {
         e.preventDefault();
         setIsDragging(true);
@@ -532,19 +532,24 @@ export default function App() {
       />
 
       {health.environment === 'cloud-sandbox' && (
-        <div className="border-b border-amber-500/20 bg-amber-950/20 px-4 py-1.5 text-center text-xs text-amber-200">
-          Cloud Preview Mode — Export &amp; run <span className="font-mono font-medium">start-windows.bat</span> on Windows for <span className="font-mono font-medium">D:\MAXXENDATA</span>
+        <div className="border-b border-white/15 bg-zinc-950 px-4 py-1.5 text-center text-xs text-zinc-300">
+          Cloud Preview Mode — Export &amp; run <span className="font-mono font-medium text-white">start-windows.bat</span> on Windows for <span className="font-mono font-medium text-white">D:\MAXXENDATA</span>
         </div>
       )}
 
-      <header className="sticky top-0 z-30 border-b border-[#27272A] bg-[#09090B]/95 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-black/95 backdrop-blur-md">
         <div className="max-w-[1440px] mx-auto px-6 py-3.5 flex items-center justify-between gap-8">
           <button
             type="button"
             onClick={() => setActiveTab('timeline')}
-            className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            MAXXENDATA PC Vault
+            <img
+              src="/maxxen-icon.svg"
+              alt=""
+              className="w-8 h-8 rounded-lg border border-white/20 bg-black object-cover shrink-0"
+            />
+            <span>MAXXENDATA</span>
           </button>
 
           <nav aria-label="Vault navigation" className="hidden md:flex items-center gap-6 text-sm font-medium">
@@ -563,8 +568,8 @@ export default function App() {
                 onClick={() => setActiveTab(tabId)}
                 className={`whitespace-nowrap shrink-0 pb-0.5 border-b-2 transition-colors cursor-pointer ${
                   activeTab === tabId
-                    ? 'border-blue-500 text-white'
-                    : 'border-transparent text-zinc-400 hover:text-zinc-100'
+                    ? 'border-white text-white'
+                    : 'border-transparent text-zinc-500 hover:text-zinc-200'
                 }`}
               >
                 {label}
@@ -576,7 +581,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-semibold text-black hover:bg-zinc-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>Upload Media</span>
@@ -584,7 +589,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className="md:hidden border-t border-[#27272A] px-4 py-2 flex items-center gap-4 overflow-x-auto text-xs font-medium">
+        <div className="md:hidden border-t border-white/10 px-4 py-2 flex items-center gap-4 overflow-x-auto text-xs font-medium">
           {(
             [
               ['timeline', 'Timeline'],
@@ -598,8 +603,8 @@ export default function App() {
               key={tabId}
               type="button"
               onClick={() => setActiveTab(tabId)}
-              className={`whitespace-nowrap shrink-0 px-2 py-1 rounded-md ${
-                activeTab === tabId ? 'bg-[#1A1A20] text-white' : 'text-zinc-400'
+              className={`whitespace-nowrap shrink-0 px-2.5 py-1 rounded-md ${
+                activeTab === tabId ? 'bg-white text-black font-semibold' : 'text-zinc-400'
               }`}
             >
               {label}
@@ -608,7 +613,7 @@ export default function App() {
         </div>
       </header>
 
-      <div className="border-b border-[#27272A] bg-[#121216]/70">
+      <div className="border-b border-white/10 bg-[#09090B]">
         <div className="max-w-[1440px] mx-auto px-6 py-3 flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-4 text-xs">
             <span className="font-medium text-zinc-300">Vault Health</span>
@@ -617,17 +622,17 @@ export default function App() {
                 <Smartphone className="w-3.5 h-3.5 text-zinc-400" />
                 <span>Phone</span>
                 {health.counts.phoneSynced > 0 ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  <Check className="w-3.5 h-3.5 text-white" />
                 ) : (
-                  <Minus className="w-3.5 h-3.5 text-zinc-500" />
+                  <Minus className="w-3.5 h-3.5 text-zinc-600" />
                 )}
                 <span className="text-zinc-400">{health.counts.phoneSynced}/{activeTotal}</span>
               </span>
               <span className="text-zinc-700" aria-hidden="true">|</span>
               <span className="inline-flex items-center gap-1.5 text-zinc-300">
-                <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
+                <HardDrive className="w-3.5 h-3.5 text-white" />
                 <span>{pcLabel}</span>
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <Check className="w-3.5 h-3.5 text-white" />
                 <span className="text-zinc-400">{health.counts.pcSynced}/{activeTotal}</span>
               </span>
               <span className="text-zinc-700" aria-hidden="true">|</span>
@@ -635,9 +640,9 @@ export default function App() {
                 <Cloud className="w-3.5 h-3.5 text-zinc-400" />
                 <span>HF Bucket</span>
                 {health.counts.hfSynced === activeTotal && activeTotal > 0 ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  <Check className="w-3.5 h-3.5 text-white" />
                 ) : (
-                  <Minus className="w-3.5 h-3.5 text-zinc-500" />
+                  <Minus className="w-3.5 h-3.5 text-zinc-600" />
                 )}
                 <span className="text-zinc-400">{health.counts.hfSynced}/{activeTotal}</span>
               </span>
@@ -653,25 +658,25 @@ export default function App() {
             <button
               type="button"
               onClick={handleLinkLocalFolder}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#121216] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-[#1A1A20] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#111114] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-[#1a1a1f] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
+              <FolderOpen className="w-3.5 h-3.5 text-zinc-300" />
               <span>{linkedFolderName ? `Linked: ${linkedFolderName}` : 'Link Local D:\\MAXXENDATA Folder'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setShowQrModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#121216] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-[#1A1A20] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#111114] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-[#1a1a1f] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <QrCode className="w-3.5 h-3.5 text-blue-400" />
+              <QrCode className="w-3.5 h-3.5 text-white" />
               <span>Pair Android App (QR Code)</span>
             </button>
 
             <button
               type="button"
               onClick={handleLock}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#121216] px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white hover:bg-[#1A1A20] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#111114] px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white hover:bg-[#1a1a1f] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Lock className="w-3.5 h-3.5" />
               <span>Lock Vault</span>
@@ -682,12 +687,12 @@ export default function App() {
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-8">
         {linkedFolderNotice && activeTab !== 'sync' && (
-          <div className="mb-6 rounded-xl border border-amber-500/30 bg-amber-950/20 px-4 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-4">
+          <div className="mb-6 rounded-xl border border-white/20 bg-zinc-950 px-4 py-2.5 text-xs text-zinc-200 flex items-center justify-between gap-4">
             <span>{linkedFolderNotice}</span>
             <button
               type="button"
               onClick={() => setLinkedFolderNotice(null)}
-              className="text-amber-300 hover:text-white cursor-pointer shrink-0"
+              className="text-zinc-300 hover:text-white cursor-pointer shrink-0"
             >
               Dismiss
             </button>
@@ -695,12 +700,12 @@ export default function App() {
         )}
 
         {hfSyncStatus?.running && (
-          <div className="mb-6 rounded-xl border border-emerald-500/30 bg-emerald-950/20 px-4 py-3 text-xs">
+          <div className="mb-6 rounded-xl border border-white/20 bg-[#09090B] px-4 py-3 text-xs">
             <div className="flex items-center justify-between mb-1.5 gap-4">
-              <span className="font-medium text-emerald-200 truncate">
+              <span className="font-medium text-white truncate">
                 {hfSyncStatus.message}
               </span>
-              <span className="font-mono text-emerald-300 tabular-nums shrink-0">
+              <span className="font-mono text-zinc-300 tabular-nums shrink-0">
                 {hfSyncStatus.totalRemote > 0
                   ? `${Math.min(
                       100,
@@ -715,9 +720,9 @@ export default function App() {
                   : 'Syncing…'}
               </span>
             </div>
-            <div className="h-1.5 w-full rounded-full bg-[#1A1A20] overflow-hidden">
+            <div className="h-1.5 w-full rounded-full bg-zinc-900 overflow-hidden">
               <div
-                className="h-full bg-emerald-500 transition-all duration-300"
+                className="h-full bg-white transition-all duration-300"
                 style={{
                   width: `${
                     hfSyncStatus.totalRemote > 0
@@ -740,16 +745,16 @@ export default function App() {
         )}
 
         {uploadProgress && (
-          <div className="mb-6 rounded-xl border border-blue-500/30 bg-blue-950/20 px-4 py-3 text-xs">
+          <div className="mb-6 rounded-xl border border-white/25 bg-[#09090B] px-4 py-3 text-xs">
             <div className="flex items-center justify-between mb-1.5">
-              <span className="font-medium text-blue-200">
+              <span className="font-medium text-white">
                 Encrypting &amp; uploading {uploadProgress.filename}…
               </span>
-              <span className="font-mono text-blue-300 tabular-nums">{uploadProgress.pct}%</span>
+              <span className="font-mono text-zinc-300 tabular-nums">{uploadProgress.pct}%</span>
             </div>
-            <div className="h-1.5 w-full rounded-full bg-[#1A1A20] overflow-hidden">
+            <div className="h-1.5 w-full rounded-full bg-zinc-900 overflow-hidden">
               <div
-                className="h-full bg-blue-500 transition-all duration-150"
+                className="h-full bg-white transition-all duration-150"
                 style={{ width: `${uploadProgress.pct}%` }}
               />
             </div>
@@ -801,7 +806,7 @@ export default function App() {
                   aria-label="Filter by album"
                   value={selectedAlbum}
                   onChange={(e) => setSelectedAlbum(e.target.value)}
-                  className="rounded-lg border border-[#27272A] bg-[#121216] px-3 py-2 text-xs text-zinc-200 focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-white/15 bg-[#09090B] px-3 py-2 text-xs text-zinc-200 focus:border-white focus:outline-none"
                 >
                   <option value="ALL">All Albums</option>
                   {albums.map((a) => (
@@ -824,7 +829,7 @@ export default function App() {
                       if (aiExpandedTerms) setAiExpandedTerms(null);
                     }}
                     placeholder="Search beach, night, bike, place, date…"
-                    className="w-full rounded-lg border border-[#27272A] bg-[#121216] pl-9 pr-3.5 py-2 text-xs text-white placeholder-zinc-500 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/15 bg-[#09090B] pl-9 pr-3.5 py-2 text-xs text-white placeholder-zinc-500 focus:border-white focus:outline-none"
                   />
                 </div>
                 <button
@@ -832,7 +837,7 @@ export default function App() {
                   onClick={handleAiSearchExpand}
                   disabled={!searchQuery.trim()}
                   title="Expand query with Nemotron Omni AI"
-                  className="inline-flex items-center gap-1 rounded-lg border border-blue-500/35 bg-blue-600/20 px-2.5 py-2 text-xs font-medium text-blue-200 hover:bg-blue-600/35 disabled:opacity-40 cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/25 bg-white/10 px-2.5 py-2 text-xs font-medium text-white hover:bg-white/20 disabled:opacity-40 cursor-pointer shrink-0"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>AI</span>
@@ -898,9 +903,9 @@ export default function App() {
       </main>
 
       {isDragging && (
-        <div className="fixed inset-0 z-50 bg-blue-950/50 backdrop-blur-sm border-2 border-dashed border-blue-400 flex items-center justify-center pointer-events-none">
-          <div className="rounded-2xl bg-[#121216] border border-blue-500/40 px-8 py-6 text-center">
-            <Upload className="w-8 h-8 text-blue-400 mx-auto mb-2" />
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm border-2 border-dashed border-white flex items-center justify-center pointer-events-none">
+          <div className="rounded-2xl bg-[#09090B] border border-white/30 px-8 py-6 text-center">
+            <Upload className="w-8 h-8 text-white mx-auto mb-2" />
             <p className="text-base font-semibold text-white">Drop photos or videos to encrypt</p>
             <p className="text-xs text-zinc-400 mt-1">
               MXD1 AES-256-GCM encryption + HMAC-SHA256 deduplication
@@ -914,8 +919,8 @@ export default function App() {
           role="status"
           className={`fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-3 text-xs font-medium shadow-lg ${
             toast.type === 'ok'
-              ? 'border-emerald-500/30 bg-[#121216] text-emerald-300'
-              : 'border-red-500/30 bg-[#121216] text-red-300'
+              ? 'border-white/25 bg-[#09090B] text-white'
+              : 'border-red-500/40 bg-[#09090B] text-red-300'
           }`}
         >
           {toast.text}

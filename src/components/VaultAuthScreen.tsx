@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import { ChevronDown, ChevronUp, Eye, EyeOff, KeyRound } from 'lucide-react';
 import { setupVault, unlockVault } from '../api/vaultClient';
 import type { VaultHealth } from '../types/vault';
 
@@ -55,19 +55,21 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
   }
 
   return (
-    <div className="min-h-screen bg-[#09090B] text-[#F4F4F5] flex flex-col">
+    <div className="min-h-screen bg-black text-zinc-100 flex flex-col">
       {health.environment === 'cloud-sandbox' && (
-        <div className="border-b border-amber-500/20 bg-amber-950/20 px-4 py-2 text-center text-xs text-amber-200">
-          Cloud Preview Mode — Export &amp; run <span className="font-mono font-medium">start-windows.bat</span> on Windows for <span className="font-mono font-medium">D:\MAXXENDATA</span>
+        <div className="border-b border-white/15 bg-zinc-950 px-4 py-2 text-center text-xs text-zinc-300">
+          Cloud Preview Mode — Export &amp; run <span className="font-mono font-medium text-white">start-windows.bat</span> on Windows for <span className="font-mono font-medium text-white">D:\MAXXENDATA</span>
         </div>
       )}
 
       <main className="flex-1 flex items-center justify-center px-6 py-12">
-        <div className="w-full max-w-md border border-[#27272A] bg-[#121216] rounded-2xl p-8">
-          <div className="flex items-center gap-3 mb-6">
-            <div className="w-10 h-10 rounded-xl bg-blue-600/15 border border-blue-500/30 flex items-center justify-center text-blue-400">
-              {isSetup ? <ShieldCheck className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
-            </div>
+        <div className="w-full max-w-md border border-white/15 bg-[#09090B] rounded-2xl p-8 shadow-2xl">
+          <div className="flex items-center gap-3.5 mb-6">
+            <img
+              src="/maxxen-icon.svg"
+              alt="MAXXEN"
+              className="w-12 h-12 rounded-xl border border-white/20 bg-black object-cover shrink-0"
+            />
             <div>
               <h1 className="text-xl font-semibold tracking-tight text-white">
                 {isSetup ? 'Initialize MAXXENDATA PC Vault' : 'Unlock MAXXENDATA PC Vault'}
@@ -78,7 +80,7 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
             </div>
           </div>
 
-          <div className="mb-6 rounded-xl border border-[#27272A] bg-[#09090B] px-4 py-3 text-xs text-zinc-400 space-y-1">
+          <div className="mb-6 rounded-xl border border-white/10 bg-black px-4 py-3 text-xs text-zinc-400 space-y-1">
             <div className="flex items-center justify-between gap-2">
               <span>Storage Root</span>
               <span className="font-mono text-zinc-200 truncate max-w-[230px]" title={health.vaultRoot}>
@@ -105,7 +107,7 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
                   placeholder="Enter zero-knowledge passphrase"
                   autoFocus
                   required
-                  className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3.5 py-2.5 pr-10 text-sm text-white placeholder-zinc-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  className="w-full rounded-lg border border-white/15 bg-black px-3.5 py-2.5 pr-10 text-sm text-white placeholder-zinc-500 focus:border-white focus:outline-none focus:ring-1 focus:ring-white/40"
                 />
                 <button
                   type="button"
@@ -131,7 +133,7 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
                     onChange={(e) => setConfirmPassphrase(e.target.value)}
                     placeholder="Re-enter passphrase to verify"
                     required
-                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    className="w-full rounded-lg border border-white/15 bg-black px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-white focus:outline-none focus:ring-1 focus:ring-white/40"
                   />
                 </div>
 
@@ -156,7 +158,7 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
                         value={saltHex}
                         onChange={(e) => setSaltHex(e.target.value)}
                         placeholder="4d415858454e444154415f56315f5341"
-                        className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-xs text-zinc-200 placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                        className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-zinc-200 placeholder-zinc-600 focus:border-white focus:outline-none"
                       />
                     </div>
                   )}
@@ -167,7 +169,7 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
                     type="checkbox"
                     checked={includeSamples}
                     onChange={(e) => setIncludeSamples(e.target.checked)}
-                    className="mt-0.5 rounded border-[#27272A] bg-[#09090B] text-blue-600 focus:ring-blue-500"
+                    className="mt-0.5 rounded border-white/20 bg-black accent-white"
                   />
                   <span>
                     Encrypt 4 sample photographs into <span className="font-mono text-zinc-400">blobs/</span> on setup to explore timeline &amp; integrity tools
@@ -185,7 +187,7 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
             <button
               type="submit"
               disabled={submitting}
-              className="w-full flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50 transition-colors cursor-pointer"
+              className="w-full flex items-center justify-center gap-2 rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-black hover:bg-zinc-200 disabled:opacity-50 transition-colors cursor-pointer"
             >
               <KeyRound className="w-4 h-4" />
               <span>
