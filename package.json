@@ -1,15 +1,18 @@
 {
-  "name": "react-example",
+  "name": "maxxendata-pc",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "tsx server.ts",
     "start": "tsx server.ts",
     "build": "vite build",
+    "build:desktop": "node scripts/build-desktop.mjs",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "clean": "rm -rf dist dist-server release server.js",
+    "lint": "tsc --noEmit",
+    "test": "tsx --test src/server/crypto.test.ts src/utils/vaultHelpers.test.ts src/server/otaUpdater.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1184.0",
@@ -27,14 +30,63 @@
     "vite": "^8.3.0"
   },
   "devDependencies": {
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12",
     "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
+  },
+  "build": {
+    "appId": "com.aistudio.maxxendata.desktop",
+    "productName": "MAXXENDATA",
+    "copyright": "MAXXENDATA",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "dist",
+        "to": "dist"
+      },
+      {
+        "from": "dist-server",
+        "to": "dist-server"
+      },
+      {
+        "from": "assets",
+        "to": "assets"
+      },
+      {
+        "from": "src/assets",
+        "to": "src/assets"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "build/icon.png"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "artifactName": "MAXXENDATA-v${version}.exe",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    }
   }
 }

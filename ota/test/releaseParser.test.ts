@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildOtaLatestPayload,
+  getRepoCandidatesForPlatform,
   pickLatestApkRelease,
+  pickLatestReleaseForPlatform,
+  resolveOtaPlatform,
   verifyOtaAccessKey,
   type GitHubRelease,
 } from '../lib/releaseParser.ts';
@@ -49,9 +52,60 @@ test('pickLatestApkRelease skips drafts and picks newest release with .apk asset
     'https://maxxendata-ota.vercel.app'
   );
 
+  assert.equal(payload.platform, 'android');
   assert.equal(payload.versionCode, 103);
   assert.equal(payload.sha256, 'a'.repeat(64));
   assert.equal(payload.downloadUrl, 'https://maxxendata-ota.vercel.app/api/download?assetId=30');
+});
+
+test('pickLatestReleaseForPlatform resolves Windows .exe releases and platform query param', () => {
+  const releases: GitHubRelease[] = [
+    {
+      id: 11,
+      tag_name: 'pc-v1.0.4',
+      draft: false,
+      prerelease: false,
+      published_at: '2026-12-07T16:00:00Z',
+      assets: [
+        { id: 91, name: 'MAXXENDATA-v1.0.4.exe', size: 92000000, url: 'https://api.github.com/a/91' },
+        { id: 92, name: 'release-meta-pc.json', size: 320, url: 'https://api.github.com/a/92' },
+      ],
+    },
+  ];
+
+  assert.equal(resolveOtaPlatform('pc'), 'pc');
+  assert.equal(resolveOtaPlatform('windows'), 'pc');
+  assert.equal(resolveOtaPlatform(undefined), 'android');
+
+  const picked = pickLatestReleaseForPlatform(releases, 'pc');
+  assert.equal(picked?.id, 11);
+
+  const payload = buildOtaLatestPayload(
+    picked!,
+    {
+      platform: 'pc',
+      versionCode: 104,
+      versionName: '1.0.4',
+      sha256: 'b'.repeat(64),
+      sizeBytes: 92000000,
+      commitSha: 'cafebabe',
+      releaseNotes: 'Desktop EXE auto-updater',
+    },
+    'https://maxxendata-ota.vercel.app',
+    undefined,
+    'pc'
+  );
+
+  assert.equal(payload.platform, 'pc');
+  assert.equal(payload.exeName, 'MAXXENDATA-v1.0.4.exe');
+  assert.equal(
+    payload.downloadUrl,
+    'https://maxxendata-ota.vercel.app/api/download?assetId=91&platform=pc'
+  );
+  assert.deepEqual(
+    getRepoCandidatesForPlatform({ owner: 'u', repo: 'MAXXENDATA', pcRepo: 'MAXXENDATAPC' }, 'pc'),
+    ['MAXXENDATAPC', 'MAXXENDATA']
+  );
 });
 
 test('verifyOtaAccessKey checks bearer, header, and query consistently', () => {

@@ -1,0 +1,88 @@
+name: Build & Publish MAXXENDATA PC OTA EXE
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'electron/**'
+      - 'scripts/**'
+      - 'public/**'
+      - 'server.ts'
+      - 'index.html'
+      - 'package.json'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - '.github/workflows/build-pc-exe.yml'
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: 'Optional release notes'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-pc-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund --foreground-scripts
+
+      - name: Setup Python & Pillow for multi-size ICO
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Pillow
+        run: python -m pip install -q pillow || true
+
+      - name: Ensure audio directory exists
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path assets/audio | Out-Null
+
+      - name: Run unit tests & TypeScript check
+        run: |
+          npm test
+          npm run lint
+
+      - name: Build Portable MAXXENDATA.exe
+        shell: pwsh
+        env:
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          INPUT_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          $code = 100 + [int]"${{ github.run_number }}"
+          $ver = "1.0.${{ github.run_number }}"
+          $env:APP_VERSION_CODE = "$code"
+          $env:APP_VERSION_NAME = "$ver"
+          $notes = if ($env:INPUT_NOTES) { $env:INPUT_NOTES } else { $env:COMMIT_MSG }
+          $env:RELEASE_NOTES = $notes
+          npm run build:desktop
+          "tag=pc-v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "ver=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        id: meta
+
+      - name: Publish GitHub Release for Vercel PC OTA
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: MAXXENDATA PC ${{ steps.meta.outputs.tag }}
+          body: |
+            Automated Windows PC OTA build from `${{ github.sha }}`.
+          files: |
+            release/MAXXENDATA-v${{ steps.meta.outputs.ver }}.exe
+            release/release-meta-pc.json

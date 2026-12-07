@@ -2,15 +2,16 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import {
   buildGitHubHeaders,
   getGitHubConfig,
-  pickLatestApkRelease,
+  getRepoCandidatesForPlatform,
+  pickLatestReleaseForPlatform,
+  resolveOtaPlatform,
   verifyOtaAccessKey,
   type GitHubRelease,
 } from '../lib/releaseParser.js';
 
 /**
- * Resolves a private GitHub Release APK asset into a short-lived signed S3 redirect URL.
- * Redirecting avoids Vercel's 4.5 MB serverless body payload limit for ~50 MB APKs
- * while keeping GITHUB_TOKEN strictly server-side.
+ * Resolves a private GitHub Release asset (.apk or .exe) into a short-lived signed S3 redirect URL.
+ * Redirecting avoids Vercel's 4.5 MB serverless body payload limit while keeping GITHUB_TOKEN strictly server-side.
  */
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (req.method !== 'GET') {
@@ -31,26 +32,34 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     return;
   }
 
+  const platform = resolveOtaPlatform(req.query.platform);
+  const repos = getRepoCandidatesForPlatform(cfg, platform);
+  const ext = platform === 'pc' ? '.exe' : '.apk';
+
   try {
     let assetId = typeof req.query.assetId === 'string' ? req.query.assetId.trim() : '';
+    let preferredRepo = '';
 
     if (!assetId) {
-      const releasesUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/releases?per_page=10`;
-      const ghResp = await fetch(releasesUrl, {
-        headers: buildGitHubHeaders(cfg.token),
-      });
-      if (!ghResp.ok) {
-        res.status(502).json({ error: `GitHub lookup failed (${ghResp.status})` });
+      for (const repoName of repos) {
+        const releasesUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(repoName)}/releases?per_page=15`;
+        const ghResp = await fetch(releasesUrl, {
+          headers: buildGitHubHeaders(cfg.token),
+        });
+        if (!ghResp.ok) continue;
+        const releases = (await ghResp.json()) as GitHubRelease[];
+        const release = pickLatestReleaseForPlatform(releases, platform);
+        const binaryAsset = release?.assets.find((a) => a.name.toLowerCase().endsWith(ext));
+        if (binaryAsset) {
+          assetId = String(binaryAsset.id);
+          preferredRepo = repoName;
+          break;
+        }
+      }
+      if (!assetId) {
+        res.status(404).json({ error: `No ${ext} asset found in releases.` });
         return;
       }
-      const releases = (await ghResp.json()) as GitHubRelease[];
-      const release = pickLatestApkRelease(releases);
-      const apkAsset = release?.assets.find((a) => a.name.toLowerCase().endsWith('.apk'));
-      if (!apkAsset) {
-        res.status(404).json({ error: 'No APK asset found in releases.' });
-        return;
-      }
-      assetId = String(apkAsset.id);
     }
 
     if (!/^\d+$/.test(assetId)) {
@@ -58,29 +67,38 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       return;
     }
 
-    const assetApiUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/releases/assets/${assetId}`;
-    const assetResp = await fetch(assetApiUrl, {
-      headers: buildGitHubHeaders(cfg.token, 'application/octet-stream'),
-      redirect: 'manual',
-    });
+    const searchRepos = preferredRepo
+      ? [preferredRepo]
+      : Array.from(new Set([...repos, cfg.pcRepo, cfg.repo].filter(Boolean)));
 
-    const signedLocation = assetResp.headers.get('location');
-    if ((assetResp.status === 301 || assetResp.status === 302) && signedLocation) {
-      res.setHeader('Cache-Control', 'no-store');
-      res.redirect(302, signedLocation);
-      return;
-    }
+    let lastStatus = 404;
+    let lastTxt = '';
 
-    if (!assetResp.ok) {
-      const txt = await assetResp.text();
-      res.status(assetResp.status === 404 ? 404 : 502).json({
-        error: `Failed to resolve GitHub APK asset (${assetResp.status}).`,
-        detail: txt.slice(0, 200),
+    for (const repoName of searchRepos) {
+      const assetApiUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(repoName)}/releases/assets/${assetId}`;
+      const assetResp = await fetch(assetApiUrl, {
+        headers: buildGitHubHeaders(cfg.token, 'application/octet-stream'),
+        redirect: 'manual',
       });
-      return;
+
+      const signedLocation = assetResp.headers.get('location');
+      if ((assetResp.status === 301 || assetResp.status === 302) && signedLocation) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.redirect(302, signedLocation);
+        return;
+      }
+
+      lastStatus = assetResp.status;
+      lastTxt = await assetResp.text();
+      if (assetResp.status !== 404) {
+        break;
+      }
     }
 
-    res.status(502).json({ error: 'Expected signed redirect from GitHub Release asset API.' });
+    res.status(lastStatus === 404 ? 404 : 502).json({
+      error: `Failed to resolve GitHub ${ext} asset (${lastStatus}).`,
+      detail: lastTxt.slice(0, 200),
+    });
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Download redirect failed.',

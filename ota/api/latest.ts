@@ -3,7 +3,9 @@ import {
   buildGitHubHeaders,
   buildOtaLatestPayload,
   getGitHubConfig,
-  pickLatestApkRelease,
+  getRepoCandidatesForPlatform,
+  pickLatestReleaseForPlatform,
+  resolveOtaPlatform,
   verifyOtaAccessKey,
   type GitHubRelease,
   type ReleaseMetaJson,
@@ -28,30 +30,52 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     return;
   }
 
-  try {
-    const releasesUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/releases?per_page=10`;
-    const ghResp = await fetch(releasesUrl, {
-      headers: buildGitHubHeaders(cfg.token),
-    });
+  const platform = resolveOtaPlatform(req.query.platform);
+  const repos = getRepoCandidatesForPlatform(cfg, platform);
+  const preferredMetaName = platform === 'pc' ? 'release-meta-pc.json' : 'release-meta.json';
 
-    if (!ghResp.ok) {
-      const detail = await ghResp.text();
-      res.status(ghResp.status === 404 ? 404 : 502).json({
-        error: `GitHub Releases lookup failed (${ghResp.status}). Check GITHUB_OWNER, GITHUB_REPO, and GITHUB_TOKEN.`,
-        detail: detail.slice(0, 200),
+  try {
+    let matchedRepo = '';
+    let matchedRelease: GitHubRelease | null = null;
+    let lastErrorStatus = 404;
+    let lastErrorDetail = '';
+
+    for (const repoName of repos) {
+      const releasesUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(repoName)}/releases?per_page=15`;
+      const ghResp = await fetch(releasesUrl, {
+        headers: buildGitHubHeaders(cfg.token),
+      });
+
+      if (!ghResp.ok) {
+        lastErrorStatus = ghResp.status === 404 ? 404 : 502;
+        lastErrorDetail = (await ghResp.text()).slice(0, 200);
+        continue;
+      }
+
+      const releases = (await ghResp.json()) as GitHubRelease[];
+      const release = pickLatestReleaseForPlatform(releases, platform);
+      if (release) {
+        matchedRepo = repoName;
+        matchedRelease = release;
+        break;
+      }
+    }
+
+    if (!matchedRelease) {
+      res.status(lastErrorStatus === 502 && !matchedRepo ? 502 : 404).json({
+        error:
+          platform === 'pc'
+            ? 'No published Windows PC .exe release found yet.'
+            : 'No published APK release found yet.',
+        detail: lastErrorDetail || undefined,
       });
       return;
     }
 
-    const releases = (await ghResp.json()) as GitHubRelease[];
-    const release = pickLatestApkRelease(releases);
-    if (!release) {
-      res.status(404).json({ error: 'No published APK release found yet.' });
-      return;
-    }
-
     let meta: ReleaseMetaJson | null = null;
-    const metaAsset = release.assets.find((a) => a.name === 'release-meta.json');
+    const metaAsset =
+      matchedRelease.assets.find((a) => a.name === preferredMetaName) ||
+      matchedRelease.assets.find((a) => a.name === 'release-meta.json');
     if (metaAsset) {
       const metaResp = await fetch(metaAsset.url, {
         headers: buildGitHubHeaders(cfg.token, 'application/octet-stream'),
@@ -66,10 +90,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     const originUrl = `${proto}://${host}`;
     const qKey = typeof req.query.key === 'string' ? req.query.key : undefined;
 
-    res.status(200).json(buildOtaLatestPayload(release, meta, originUrl, qKey));
+    res.status(200).json(buildOtaLatestPayload(matchedRelease, meta, originUrl, qKey, platform));
   } catch (err) {
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'Failed to resolve latest APK release.',
+      error: err instanceof Error ? err.message : `Failed to resolve latest ${platform} release.`,
     });
   }
 }

@@ -11,38 +11,64 @@
       margin: 0;
       min-height: 100vh;
       font-family: Inter, system-ui, -apple-system, sans-serif;
-      background: #09090b;
+      background: #000000;
       color: #f4f4f5;
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 24px;
     }
-    .card {
+    .wrap {
       width: 100%;
-      max-width: 560px;
-      background: #121216;
+      max-width: 920px;
+      display: grid;
+      gap: 18px;
+    }
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 18px 22px;
+      background: #09090b;
       border: 1px solid #27272a;
-      border-radius: 18px;
-      padding: 28px;
+      border-radius: 16px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: #09090b;
+      border: 1px solid #27272a;
+      border-radius: 16px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
     }
     .badge {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      font-size: 12px;
+      font-size: 11px;
       padding: 4px 10px;
       border-radius: 999px;
-      background: rgba(16, 185, 129, 0.14);
-      border: 1px solid rgba(16, 185, 129, 0.35);
-      color: #6ee7b7;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      color: #ffffff;
       font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
     }
-    h1 { margin: 14px 0 6px; font-size: 22px; }
-    p { margin: 0; color: #a1a1aa; font-size: 14px; line-height: 1.5; }
+    h1 { margin: 8px 0 4px; font-size: 20px; color: #ffffff; }
+    h2 { margin: 12px 0 6px; font-size: 18px; color: #ffffff; }
+    p { margin: 0; color: #a1a1aa; font-size: 13px; line-height: 1.5; }
     .meta {
-      margin-top: 20px;
-      background: #09090b;
+      margin-top: 16px;
+      background: #000000;
       border: 1px solid #27272a;
       border-radius: 12px;
       padding: 14px;
@@ -53,62 +79,90 @@
     .row { display: flex; justify-content: space-between; gap: 12px; }
     .label { color: #71717a; }
     .val { font-family: ui-monospace, monospace; color: #e4e4e7; word-break: break-all; text-align: right; }
-    .actions { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 10px; }
+    .actions { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 10px; }
     .btn {
       flex: 1;
-      min-width: 160px;
+      min-width: 150px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      padding: 12px 16px;
+      padding: 11px 16px;
       border-radius: 10px;
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 600;
       text-decoration: none;
       cursor: pointer;
       border: 1px solid #27272a;
-      background: #1a1a20;
+      background: #141418;
       color: #f4f4f5;
     }
     .btn.primary {
-      background: #2563eb;
-      border-color: #3b82f6;
-      color: #fff;
+      background: #ffffff;
+      border-color: #ffffff;
+      color: #000000;
     }
-    .btn[aria-disabled="true"] { opacity: 0.5; pointer-events: none; }
+    .btn[aria-disabled="true"] { opacity: 0.45; pointer-events: none; }
     .notes {
-      margin-top: 16px;
+      margin-top: 14px;
       font-size: 12px;
       color: #a1a1aa;
       white-space: pre-wrap;
-      background: #0d0d11;
+      background: #000000;
       border: 1px solid #27272a;
       border-radius: 10px;
-      padding: 12px;
+      padding: 10px 12px;
     }
   </style>
 </head>
 <body>
-  <main class="card">
-    <span class="badge">MAXXENDATA OTA Server</span>
-    <h1>Android Auto-Update Feed</h1>
-    <p>Every push to your private GitHub repo builds a signed APK and serves it here automatically.</p>
+  <div class="wrap">
+    <header class="header">
+      <div>
+        <span class="badge">MAXXENDATA OTA Console</span>
+        <h1>Zero-Knowledge Vault Auto-Update Feed</h1>
+        <p>Every push to your private GitHub repos automatically publishes verified binaries here: <span id="ota-url" style="font-family:monospace;color:#fff;">-</span></p>
+      </div>
+      <button id="copy-btn" class="btn" style="flex:0 0 auto;" type="button">Copy OTA URL</button>
+    </header>
 
-    <div class="meta">
-      <div class="row"><span class="label">OTA Server URL</span><span class="val" id="ota-url">-</span></div>
-      <div class="row"><span class="label">Latest Version</span><span class="val" id="ver">Checking...</span></div>
-      <div class="row"><span class="label">APK Size</span><span class="val" id="size">-</span></div>
-      <div class="row"><span class="label">SHA-256</span><span class="val" id="sha">-</span></div>
-      <div class="row"><span class="label">Published</span><span class="val" id="pub">-</span></div>
+    <div class="grid">
+      <main class="card">
+        <div>
+          <span class="badge">Android (.apk)</span>
+          <h2>Mobile Vault App</h2>
+          <p>Streaming AES-256-GCM phone gallery vault, hybrid PC/HF backup &amp; Memories reels.</p>
+          <div class="meta">
+            <div class="row"><span class="label">Latest Version</span><span class="val" id="android-ver">Checking...</span></div>
+            <div class="row"><span class="label">Package Size</span><span class="val" id="android-size">-</span></div>
+            <div class="row"><span class="label">SHA-256</span><span class="val" id="android-sha">-</span></div>
+            <div class="row"><span class="label">Published</span><span class="val" id="android-pub">-</span></div>
+          </div>
+          <div id="android-notes" class="notes" hidden></div>
+        </div>
+        <div class="actions">
+          <a id="android-dl" class="btn primary" href="#" aria-disabled="true">Download Latest APK</a>
+        </div>
+      </main>
+
+      <main class="card">
+        <div>
+          <span class="badge">Windows PC (.exe)</span>
+          <h2>Desktop Vault App</h2>
+          <p>Standalone native Windows app storing encrypted vaults strictly on <span style="font-family:monospace;color:#e4e4e7;">D:\MAXXENDATA</span>.</p>
+          <div class="meta">
+            <div class="row"><span class="label">Latest Version</span><span class="val" id="pc-ver">Checking...</span></div>
+            <div class="row"><span class="label">Installer Size</span><span class="val" id="pc-size">-</span></div>
+            <div class="row"><span class="label">SHA-256</span><span class="val" id="pc-sha">-</span></div>
+            <div class="row"><span class="label">Published</span><span class="val" id="pc-pub">-</span></div>
+          </div>
+          <div id="pc-notes" class="notes" hidden></div>
+        </div>
+        <div class="actions">
+          <a id="pc-dl" class="btn primary" href="#" aria-disabled="true">Download Latest EXE</a>
+        </div>
+      </main>
     </div>
-
-    <div id="notes" class="notes" hidden></div>
-
-    <div class="actions">
-      <a id="dl-btn" class="btn primary" href="#" aria-disabled="true">Download Latest APK</a>
-      <button id="copy-btn" class="btn" type="button">Copy OTA URL for App</button>
-    </div>
-  </main>
+  </div>
 
   <script>
     const origin = window.location.origin;
@@ -116,33 +170,43 @@
     document.getElementById('copy-btn').addEventListener('click', async () => {
       await navigator.clipboard.writeText(origin);
       document.getElementById('copy-btn').textContent = 'Copied!';
-      setTimeout(() => { document.getElementById('copy-btn').textContent = 'Copy OTA URL for App'; }, 1600);
+      setTimeout(() => { document.getElementById('copy-btn').textContent = 'Copy OTA URL'; }, 1600);
     });
 
     const params = new URLSearchParams(window.location.search);
     const key = params.get('key');
-    const apiUrl = key ? `/api/latest?key=${encodeURIComponent(key)}` : '/api/latest';
 
-    fetch(apiUrl)
-      .then(async (r) => {
-        const data = await r.json();
-        if (!r.ok) throw new Error(data.error || 'No release found');
-        document.getElementById('ver').textContent = `v${data.versionName} (code ${data.versionCode})`;
-        document.getElementById('size').textContent = `${(data.sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
-        document.getElementById('sha').textContent = data.sha256 ? `${data.sha256.slice(0, 20)}...` : 'none';
-        document.getElementById('pub').textContent = new Date(data.publishedAt).toLocaleString();
-        const dl = document.getElementById('dl-btn');
-        dl.href = data.downloadUrl;
-        dl.setAttribute('aria-disabled', 'false');
-        if (data.releaseNotes) {
-          const notes = document.getElementById('notes');
-          notes.textContent = data.releaseNotes;
-          notes.hidden = false;
-        }
-      })
-      .catch((err) => {
-        document.getElementById('ver').textContent = err.message;
-      });
+    function loadFeed(prefix, platform) {
+      const qs = new URLSearchParams();
+      if (platform === 'pc') qs.set('platform', 'pc');
+      if (key) qs.set('key', key);
+      const qStr = qs.toString();
+      const apiUrl = qStr ? `/api/latest?${qStr}` : '/api/latest';
+
+      fetch(apiUrl)
+        .then(async (r) => {
+          const data = await r.json();
+          if (!r.ok) throw new Error(data.error || 'No release found');
+          document.getElementById(`${prefix}-ver`).textContent = `v${data.versionName} (code ${data.versionCode})`;
+          document.getElementById(`${prefix}-size`).textContent = `${(data.sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+          document.getElementById(`${prefix}-sha`).textContent = data.sha256 ? `${data.sha256.slice(0, 20)}...` : 'none';
+          document.getElementById(`${prefix}-pub`).textContent = new Date(data.publishedAt).toLocaleString();
+          const dl = document.getElementById(`${prefix}-dl`);
+          dl.href = data.downloadUrl;
+          dl.setAttribute('aria-disabled', 'false');
+          if (data.releaseNotes) {
+            const notes = document.getElementById(`${prefix}-notes`);
+            notes.textContent = data.releaseNotes;
+            notes.hidden = false;
+          }
+        })
+        .catch((err) => {
+          document.getElementById(`${prefix}-ver`).textContent = err.message;
+        });
+    }
+
+    loadFeed('android', 'android');
+    loadFeed('pc', 'pc');
   </script>
 </body>
 </html>
