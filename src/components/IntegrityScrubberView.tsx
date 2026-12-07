@@ -61,7 +61,7 @@ export function IntegrityScrubberView({
           type="button"
           disabled={scanning}
           onClick={handleRunScan}
-          className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+          className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-zinc-200 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
         >
           <RefreshCw className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} />
           <span>{scanning ? 'Scanning .mxd Blobs...' : 'Run Integrity Scan'}</span>
@@ -75,8 +75,8 @@ export function IntegrityScrubberView({
       )}
 
       {!report ? (
-        <div className="rounded-2xl border border-[#27272A] bg-[#121216] p-10 text-center">
-          <ShieldCheck className="w-10 h-10 text-blue-400 mx-auto mb-3" />
+        <div className="rounded-2xl border border-white/15 bg-[#09090B] p-10 text-center">
+          <ShieldCheck className="w-10 h-10 text-white mx-auto mb-3" />
           <h3 className="text-base font-medium text-white mb-1">Ready to audit vault blobs</h3>
           <p className="text-xs text-zinc-400 max-w-md mx-auto">
             Click &ldquo;Run Integrity Scan&rdquo; to compute fresh SHA-256 checksums for every stored <span className="font-mono">.mxd</span> file and verify zero bit-rot corruption.
@@ -85,29 +85,29 @@ export function IntegrityScrubberView({
       ) : (
         <div className="space-y-6">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <div className="rounded-xl border border-[#27272A] bg-[#121216] p-4">
+            <div className="rounded-xl border border-white/15 bg-[#09090B] p-4">
               <p className="text-xs text-zinc-400">Blobs Scanned</p>
               <p className="text-2xl font-semibold text-white font-mono mt-1 tabular-nums">{report.totalChecked}</p>
             </div>
-            <div className="rounded-xl border border-[#27272A] bg-[#121216] p-4">
+            <div className="rounded-xl border border-white/15 bg-[#09090B] p-4">
               <p className="text-xs text-zinc-400">Verified</p>
-              <p className="text-2xl font-semibold text-emerald-400 font-mono mt-1 tabular-nums">{report.verifiedCount}</p>
+              <p className="text-2xl font-semibold text-white font-mono mt-1 tabular-nums">{report.verifiedCount}</p>
             </div>
-            <div className="rounded-xl border border-[#27272A] bg-[#121216] p-4">
+            <div className="rounded-xl border border-white/15 bg-[#09090B] p-4">
               <p className="text-xs text-zinc-400">Corrupted</p>
               <p className="text-2xl font-semibold text-red-400 font-mono mt-1 tabular-nums">{report.corruptedCount}</p>
             </div>
-            <div className="rounded-xl border border-[#27272A] bg-[#121216] p-4">
+            <div className="rounded-xl border border-white/15 bg-[#09090B] p-4">
               <p className="text-xs text-zinc-400">Missing</p>
-              <p className="text-2xl font-semibold text-amber-400 font-mono mt-1 tabular-nums">{report.missingCount}</p>
+              <p className="text-2xl font-semibold text-zinc-300 font-mono mt-1 tabular-nums">{report.missingCount}</p>
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#27272A] bg-[#121216] overflow-hidden">
+          <div className="rounded-2xl border border-white/15 bg-[#09090B] overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="border-b border-[#27272A] text-zinc-400 bg-[#09090B]/50">
+                  <tr className="border-b border-white/10 text-zinc-400 bg-black/50">
                     <th className="px-4 py-3 font-medium">File</th>
                     <th className="px-4 py-3 font-medium">Blob Key</th>
                     <th className="px-4 py-3 font-medium">SHA-256 Digest</th>
@@ -115,9 +115,9 @@ export function IntegrityScrubberView({
                     <th className="px-4 py-3 font-medium text-right">Recovery</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#27272A]">
+                <tbody className="divide-y divide-white/10">
                   {report.results.map((row) => (
-                    <tr key={row.dedupId} className="hover:bg-[#1A1A20]/60">
+                    <tr key={row.dedupId} className="hover:bg-white/5">
                       <td className="px-4 py-3 font-medium text-zinc-100">{row.originalFilename}</td>
                       <td className="px-4 py-3 font-mono text-zinc-400">
                         blobs/{row.dedupId.slice(0, 16)}….mxd
@@ -127,7 +127,7 @@ export function IntegrityScrubberView({
                       </td>
                       <td className="px-4 py-3">
                         {row.status === 'verified' ? (
-                          <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+                          <span className="inline-flex items-center gap-1.5 text-white font-medium">
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>Verified</span>
                           </span>
@@ -144,7 +144,7 @@ export function IntegrityScrubberView({
                             type="button"
                             disabled={repairingId === row.dedupId}
                             onClick={() => handleRepair(row.dedupId)}
-                            className="inline-flex items-center gap-1.5 rounded-md bg-amber-600/20 border border-amber-500/40 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-600/30 cursor-pointer"
+                            className="inline-flex items-center gap-1.5 rounded-md bg-white px-2.5 py-1 text-xs font-semibold text-black hover:bg-zinc-200 cursor-pointer"
                           >
                             <Wrench className="w-3 h-3" />
                             <span>{repairingId === row.dedupId ? 'Repairing...' : 'Auto-Repair from HF'}</span>

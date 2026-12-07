@@ -65,7 +65,7 @@ export function PairAndroidModal({ onClose }: PairAndroidModalProps) {
       <div className="w-full max-w-xl rounded-2xl border border-[#27272A] bg-[#121216] overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-[#27272A]">
           <div className="flex items-center gap-2.5">
-            <QrCode className="w-5 h-5 text-blue-400" />
+            <QrCode className="w-5 h-5 text-white" />
             <h2 className="text-base font-semibold text-white">Pair Android MAXXENDATA App</h2>
           </div>
           <button
@@ -100,7 +100,7 @@ export function PairAndroidModal({ onClose }: PairAndroidModalProps) {
 
             <div className="flex-1 space-y-3 text-xs">
               <div className="flex items-center gap-2 text-zinc-200 font-medium">
-                <Smartphone className="w-4 h-4 text-blue-400" />
+                <Smartphone className="w-4 h-4 text-white" />
                 <span>VaultPairingPayload (1:1 Android Spec)</span>
               </div>
               <p className="text-zinc-400 leading-relaxed">
@@ -142,7 +142,7 @@ export function PairAndroidModal({ onClose }: PairAndroidModalProps) {
               disabled={!payload}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-1.5 font-medium text-zinc-200 hover:bg-[#24242D] cursor-pointer shrink-0"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? <Check className="w-3.5 h-3.5 text-white" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copied ? 'Copied JSON' : 'Copy VaultPairingPayload'}</span>
             </button>
           </div>

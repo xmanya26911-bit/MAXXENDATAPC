@@ -100,16 +100,16 @@ export function TrashView({ items, onRestore, onPurgePermanent, onEmptyTrash }: 
                   <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
                   <div className="absolute bottom-2.5 left-3 right-3">
                     <p className="text-sm font-medium text-white truncate">{item.originalFilename}</p>
-                    <p className="text-xs text-amber-300 font-mono">
+                    <p className="text-xs text-zinc-300 font-mono">
                       {daysLeft} {daysLeft === 1 ? 'day' : 'days'} left before purge · {formatBytes(item.originalSizeBytes)}
                     </p>
                   </div>
                 </div>
-                <div className="p-3 flex items-center gap-2 border-t border-[#27272A]">
+                <div className="p-3 flex items-center gap-2 border-t border-white/10">
                   <button
                     type="button"
                     onClick={() => onRestore(item)}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600/20 border border-blue-500/30 px-3 py-1.5 text-xs font-medium text-blue-200 hover:bg-blue-600/30 cursor-pointer"
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-black hover:bg-zinc-200 cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>Restore</span>

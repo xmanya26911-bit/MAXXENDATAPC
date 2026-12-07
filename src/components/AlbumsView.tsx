@@ -37,7 +37,7 @@ export function AlbumsView({ albums, items, onOpenAlbum }: AlbumsViewProps) {
                 key={album}
                 type="button"
                 onClick={() => onOpenAlbum(album)}
-                className="group text-left rounded-2xl border border-[#27272A] bg-[#121216] overflow-hidden hover:border-zinc-600 transition-colors cursor-pointer"
+                className="group text-left rounded-2xl border border-white/15 bg-[#09090B] overflow-hidden hover:border-white/50 transition-colors cursor-pointer"
               >
                 <div className="relative aspect-[16/10] bg-[#09090B] overflow-hidden">
                   {cover ? (

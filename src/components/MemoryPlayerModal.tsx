@@ -141,7 +141,7 @@ export function MemoryPlayerModal({
         <div className="absolute top-6 left-3.5 right-3.5 z-20 flex items-center justify-between gap-2">
           <div className="min-w-0 drop-shadow">
             <div className="flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-blue-300 shrink-0" />
+              <Sparkles className="w-3.5 h-3.5 text-white shrink-0" />
               <h2 className="text-sm font-semibold text-white truncate">{edl.title}</h2>
             </div>
             <p className="text-[11px] text-zinc-200 truncate">
@@ -235,12 +235,12 @@ export function MemoryPlayerModal({
             </p>
           )}
           <div className="flex items-center gap-2">
-            <Music className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+            <Music className="w-3.5 h-3.5 text-white shrink-0" />
             <select
               aria-label="Select soundtrack"
               value={selectedTrackId}
               onChange={(e) => setSelectedTrackId(e.target.value)}
-              className="flex-1 rounded-lg border border-[#27272A] bg-[#14141A] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-blue-500 focus:outline-none"
+              className="flex-1 rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-xs text-zinc-100 focus:border-white focus:outline-none"
             >
               {Object.values(tracks).map((t) => (
                 <option key={t.id} value={t.id}>
@@ -252,7 +252,7 @@ export function MemoryPlayerModal({
               type="button"
               disabled={exporting}
               onClick={handleExport}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50 cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-black hover:bg-zinc-200 disabled:opacity-50 cursor-pointer shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>{exporting ? 'Rendering MP4…' : 'Save Reel MP4'}</span>
