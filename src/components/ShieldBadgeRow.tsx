@@ -26,7 +26,7 @@ export function ShieldBadgeRow({
     ];
     return (
       <div
-        className="inline-flex items-center divide-x divide-[#27272A] rounded-md border border-[#27272A] bg-[#09090B]/90 text-[11px] font-mono"
+        className="inline-flex items-center divide-x divide-white/15 rounded-md border border-white/15 bg-black/90 text-[11px] font-mono"
         aria-label={`Protection status: Phone ${phoneSynced ? 'synced' : 'pending'}, PC ${pcSynced ? 'synced' : 'missing'}, HF ${hfSynced ? 'synced' : 'pending'}`}
       >
         {layers.map((layer) => (
@@ -34,7 +34,7 @@ export function ShieldBadgeRow({
             key={layer.key}
             title={layer.title}
             className={`px-1.5 py-0.5 flex items-center gap-0.5 ${
-              layer.ok ? 'text-emerald-400' : 'text-zinc-500'
+              layer.ok ? 'text-white' : 'text-zinc-600'
             }`}
           >
             <span>{layer.key}</span>
@@ -58,16 +58,16 @@ export function ShieldBadgeRow({
           key={label}
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border whitespace-nowrap ${
             ok
-              ? 'border-emerald-500/30 bg-emerald-950/25 text-emerald-300'
-              : 'border-[#27272A] bg-[#121216] text-zinc-400'
+              ? 'border-white/30 bg-white/10 text-white'
+              : 'border-white/10 bg-[#0A0A0C] text-zinc-500'
           }`}
         >
           <Icon className="w-3.5 h-3.5 shrink-0" />
           <span>{label}</span>
           {ok ? (
-            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <Check className="w-3.5 h-3.5 text-white shrink-0" />
           ) : (
-            <Minus className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+            <Minus className="w-3.5 h-3.5 text-zinc-600 shrink-0" />
           )}
         </span>
       ))}
