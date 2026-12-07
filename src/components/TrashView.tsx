@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { RotateCcw, Trash2 } from 'lucide-react';
 import { mediaThumbUrl } from '../api/vaultClient';
 import type { MediaItem } from '../types/vault';
@@ -7,18 +8,69 @@ interface TrashViewProps {
   items: MediaItem[];
   onRestore: (item: MediaItem) => Promise<void>;
   onPurgePermanent: (item: MediaItem) => Promise<void>;
+  onEmptyTrash?: () => Promise<void>;
 }
 
-export function TrashView({ items, onRestore, onPurgePermanent }: TrashViewProps) {
+export function TrashView({ items, onRestore, onPurgePermanent, onEmptyTrash }: TrashViewProps) {
+  const [confirmEmpty, setConfirmEmpty] = useState(false);
+  const [emptying, setEmptying] = useState(false);
+
+  async function handleEmpty() {
+    if (!onEmptyTrash) return;
+    setEmptying(true);
+    try {
+      await onEmptyTrash();
+    } finally {
+      setEmptying(false);
+      setConfirmEmpty(false);
+    }
+  }
+
   return (
     <div className="w-full space-y-6">
-      <div>
-        <h2 className="text-xl font-semibold text-white tracking-tight">
-          Safe Non-Destructive Trash (60-Day Recovery)
-        </h2>
-        <p className="text-sm text-zinc-400 mt-1">
-          Deleted encrypted items remain recoverable locally and in cloud backups for 60 days before permanent purge.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-semibold text-white tracking-tight">
+            Safe Non-Destructive Trash (60-Day Recovery)
+          </h2>
+          <p className="text-sm text-zinc-400 mt-1">
+            Purge permanently deletes encrypted items from PC D:\MAXXENDATA, Hugging Face Bucket, and paired Phones.
+          </p>
+        </div>
+        {items.length > 0 && onEmptyTrash && (
+          <div className="flex items-center gap-2 shrink-0">
+            {!confirmEmpty ? (
+              <button
+                type="button"
+                disabled={emptying}
+                onClick={() => setConfirmEmpty(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-950/30 px-3.5 py-2 text-xs font-medium text-red-200 hover:bg-red-950/50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Empty Trash Everywhere ({items.length})</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={emptying}
+                  onClick={handleEmpty}
+                  className="rounded-lg bg-red-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50 cursor-pointer"
+                >
+                  {emptying ? 'Purging Everywhere…' : 'Confirm Purge All'}
+                </button>
+                <button
+                  type="button"
+                  disabled={emptying}
+                  onClick={() => setConfirmEmpty(false)}
+                  className="rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-2 text-xs font-medium text-zinc-200 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {items.length === 0 ? (

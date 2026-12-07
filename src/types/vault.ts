@@ -73,6 +73,7 @@ export interface VaultDatabase {
   albums: string[];
   items: MediaItem[];
   config: VaultConfig;
+  deletedDedupIds?: Record<string, number>;
   customizationUpdatedAt?: number;
   customizationBundleJson?: string;
 }

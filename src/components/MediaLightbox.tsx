@@ -23,6 +23,7 @@ interface MediaLightboxProps {
   onToggleFavorite: (item: MediaItem) => void;
   onSaveAlbums: (item: MediaItem, albums: string[]) => Promise<void>;
   onMoveToTrash: (item: MediaItem) => Promise<void>;
+  onDeleteEverywhere: (item: MediaItem) => Promise<void>;
 }
 
 export function MediaLightbox({
@@ -34,12 +35,15 @@ export function MediaLightbox({
   onToggleFavorite,
   onSaveAlbums,
   onMoveToTrash,
+  onDeleteEverywhere,
 }: MediaLightboxProps) {
   const [newAlbum, setNewAlbum] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [copiedHash, setCopiedHash] = useState(false);
   const [trashing, setTrashing] = useState(false);
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -92,6 +96,17 @@ export function MediaLightbox({
       onClose();
     } finally {
       setTrashing(false);
+    }
+  }
+
+  async function handleDeleteEverywhereConfirm() {
+    setDeletingAll(true);
+    try {
+      await onDeleteEverywhere(item);
+      onClose();
+    } finally {
+      setDeletingAll(false);
+      setConfirmDeleteAll(false);
     }
   }
 
@@ -178,15 +193,51 @@ export function MediaLightbox({
 
               <button
                 type="button"
-                disabled={trashing}
+                disabled={trashing || deletingAll}
                 onClick={handleTrash}
                 aria-label="Move to 60-day Trash"
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-500/30 bg-red-950/20 px-3 py-2 text-xs font-medium text-red-300 hover:bg-red-950/40 transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-xs font-medium text-amber-200 hover:bg-amber-950/40 transition-colors cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Trash</span>
               </button>
             </div>
+
+            {!confirmDeleteAll ? (
+              <button
+                type="button"
+                disabled={deletingAll || trashing}
+                onClick={() => setConfirmDeleteAll(true)}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-500/40 bg-red-950/25 px-3 py-2 text-xs font-medium text-red-300 hover:bg-red-950/45 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete Everywhere (PC + Phone + HF Bucket)</span>
+              </button>
+            ) : (
+              <div className="rounded-xl border border-red-500/40 bg-red-950/35 p-3 space-y-2 text-xs">
+                <p className="text-red-200 font-medium">
+                  Permanently delete from PC D:\, Hugging Face Bucket &amp; Phone on sync?
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={deletingAll}
+                    onClick={handleDeleteEverywhereConfirm}
+                    className="flex-1 rounded-lg bg-red-600 px-3 py-1.5 font-medium text-white hover:bg-red-500 disabled:opacity-50 cursor-pointer"
+                  >
+                    {deletingAll ? 'Deleting Everywhere…' : 'Confirm Permanent Delete'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingAll}
+                    onClick={() => setConfirmDeleteAll(false)}
+                    className="rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-1.5 font-medium text-zinc-200 hover:bg-[#22222A] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div>
               <h3 className="text-xs font-semibold text-zinc-300 mb-2.5">3-Layer Shield Status</h3>

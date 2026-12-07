@@ -193,6 +193,9 @@ export async function ingestWebPlaintext(
   };
 
   const freshDb = store.getDatabase();
+  if (freshDb.deletedDedupIds && dedupId in freshDb.deletedDedupIds) {
+    delete freshDb.deletedDedupIds[dedupId];
+  }
   for (const album of newItem.albums) {
     if (!freshDb.albums.includes(album)) freshDb.albums.push(album);
   }
@@ -335,6 +338,9 @@ export async function handleAndroidChunkUpload(
     });
   }
 
+  if (db.deletedDedupIds && dedupId in db.deletedDedupIds) {
+    delete db.deletedDedupIds[dedupId];
+  }
   store.saveDatabase(db);
   triggerBackgroundSync(store, dedupId);
 

@@ -157,9 +157,27 @@ export async function updateMediaItem(
   });
 }
 
-export async function purgeMediaPermanently(dedupId: string): Promise<{ health: VaultHealth }> {
+export async function purgeMediaPermanently(dedupId: string): Promise<{
+  deletedCount?: number;
+  hfDeletedCount?: number;
+  hfErrors?: string[];
+  health: VaultHealth;
+}> {
   return apiFetch(`/api/media/${encodeURIComponent(dedupId)}`, {
     method: 'DELETE',
+  });
+}
+
+export async function purgeMediaBatchPermanently(dedupIds: string[]): Promise<{
+  deletedDedupIds: string[];
+  deletedCount: number;
+  hfDeletedCount: number;
+  hfErrors: string[];
+  health: VaultHealth;
+}> {
+  return apiFetch('/api/media/delete-batch', {
+    method: 'POST',
+    body: JSON.stringify({ dedupIds }),
   });
 }
 

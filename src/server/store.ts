@@ -173,11 +173,25 @@ export class VaultStore {
     };
     parsed.albums = Array.isArray(parsed.albums) ? parsed.albums : [];
     parsed.items = Array.isArray(parsed.items) ? parsed.items : [];
+    parsed.deletedDedupIds =
+      parsed.deletedDedupIds && typeof parsed.deletedDedupIds === 'object'
+        ? parsed.deletedDedupIds
+        : {};
     return parsed;
   }
 
   public saveDatabase(db: VaultDatabase): void {
     db.updatedAt = Date.now();
+    if (db.deletedDedupIds) {
+      const cutoff = db.updatedAt - 180 * 24 * 60 * 60 * 1000;
+      const cleaned: Record<string, number> = {};
+      for (const [key, ts] of Object.entries(db.deletedDedupIds)) {
+        if (typeof ts === 'number' && ts >= cutoff) {
+          cleaned[key.toLowerCase()] = ts;
+        }
+      }
+      db.deletedDedupIds = cleaned;
+    }
     writeJsonAtomic(this.vaultJsonPath, db);
   }
 
@@ -347,26 +361,43 @@ export class VaultStore {
     };
   }
 
-  public purgeExpiredTrash(): number {
+  public getDeletedDedupIds(): string[] {
+    const db = this.getDatabase();
+    return Object.keys(db.deletedDedupIds ?? {});
+  }
+
+  public clearDeletedDedupId(dedupId: string): void {
+    const clean = sanitizeIdentifier(dedupId, 'dedupId').toLowerCase();
+    const db = this.getDatabase();
+    if (db.deletedDedupIds && clean in db.deletedDedupIds) {
+      delete db.deletedDedupIds[clean];
+      this.saveDatabase(db);
+    }
+  }
+
+  public purgeExpiredTrash(): string[] {
     const db = this.getDatabase();
     const now = Date.now();
     const keep: MediaItem[] = [];
-    let purged = 0;
+    const purgedIds: string[] = [];
+    const tombstones = { ...(db.deletedDedupIds ?? {}) };
 
     for (const item of db.items) {
       if (isExpiredTrashItem(item, now)) {
         this.deleteItemFiles(item.dedupId);
-        purged++;
+        tombstones[item.dedupId.toLowerCase()] = now;
+        purgedIds.push(item.dedupId.toLowerCase());
       } else {
         keep.push(item);
       }
     }
 
-    if (purged > 0) {
+    if (purgedIds.length > 0) {
       db.items = keep;
+      db.deletedDedupIds = tombstones;
       this.saveDatabase(db);
     }
-    return purged;
+    return purgedIds;
   }
 
   public deleteItemFiles(dedupId: string): void {
@@ -406,11 +437,56 @@ export class VaultStore {
   }
 
   public purgeItemPermanently(dedupId: string): void {
+    const clean = sanitizeIdentifier(dedupId, 'dedupId').toLowerCase();
     const db = this.getDatabase();
-    const idx = db.items.findIndex((i) => i.dedupId === dedupId);
+    const idx = db.items.findIndex((i) => i.dedupId.toLowerCase() === clean);
     if (idx === -1) throw new Error('Media item not found.');
     const [removed] = db.items.splice(idx, 1);
     this.deleteItemFiles(removed.dedupId);
+    db.deletedDedupIds = {
+      ...(db.deletedDedupIds ?? {}),
+      [clean]: Date.now(),
+    };
     this.saveDatabase(db);
+  }
+
+  /**
+   * Idempotently purges one or more dedupIds from D:\MAXXENDATA storage & vault.json
+   * and records tombstones so phones & HF sync never resurrect deleted items.
+   */
+  public purgeDedupIdsLocally(dedupIds: string[]): string[] {
+    if (dedupIds.length === 0) return [];
+    const normalized = Array.from(
+      new Set(
+        dedupIds
+          .map((id) => sanitizeIdentifier(id, 'dedupId').toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    if (normalized.length === 0) return [];
+
+    const targetSet = new Set(normalized);
+    const db = this.getDatabase();
+    const now = Date.now();
+    const tombstones = { ...(db.deletedDedupIds ?? {}) };
+    const remaining: MediaItem[] = [];
+
+    for (const item of db.items) {
+      const id = item.dedupId.toLowerCase();
+      if (targetSet.has(id)) {
+        this.deleteItemFiles(id);
+      } else {
+        remaining.push(item);
+      }
+    }
+    for (const id of normalized) {
+      this.deleteItemFiles(id);
+      tombstones[id] = now;
+    }
+
+    db.items = remaining;
+    db.deletedDedupIds = tombstones;
+    this.saveDatabase(db);
+    return normalized;
   }
 }
