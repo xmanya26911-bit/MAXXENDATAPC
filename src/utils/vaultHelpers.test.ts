@@ -10,6 +10,10 @@ import {
   isExpiredTrashItem,
   mergeLedgerItems,
 } from './vaultHelpers';
+import { assignBurstGroups, parseTimestampFromFilename } from './mediaMetadata';
+import { MUSIC_TRACKS, buildDeterministicEdl, buildMemoryClusters } from './memories';
+import { resolveOfflinePlaceName } from './offlinePlaces';
+import { extractJsonFromModelText } from '../server/ai';
 import type { MediaItem, VaultLedgerItem } from '../types/vault';
 
 function makeItem(overrides: Partial<MediaItem>): MediaItem {
@@ -159,4 +163,59 @@ test('mergeLedgerItems preserves pcSynced and hfSynced true flags across Android
   assert.equal(itemB.pcSynced, false);
   assert.equal(itemB.hfSynced, true);
   assert.equal(itemB.integrityStatus, 'missing');
+});
+
+test('offline places, filename dates, burst clustering, memories & EDL beat-snapping work together', () => {
+  assert.equal(resolveOfflinePlaceName(15.2993, 74.124), 'Goa, India');
+  assert.equal(resolveOfflinePlaceName(32.2432, 77.1892), 'Manali, India');
+
+  const ts = parseTimestampFromFilename('IMG_20251014_183045.jpg');
+  assert.ok(ts && new Date(ts).getFullYear() === 2025 && new Date(ts).getMonth() === 9);
+
+  const baseTs = Date.UTC(2026, 8, 10, 17, 0, 0);
+  const items = assignBurstGroups([
+    makeItem({
+      dedupId: 'a1'.repeat(32),
+      captureTimestamp: baseTs,
+      placeName: 'Goa, India',
+      aiTags: ['beach', 'sunset'],
+      is3DCapable: true,
+      aestheticScore: 0.9,
+    }),
+    makeItem({
+      dedupId: 'a2'.repeat(32),
+      captureTimestamp: baseTs + 800,
+      placeName: 'Goa, India',
+      aiTags: ['beach', 'waves'],
+      is3DCapable: true,
+      aestheticScore: 0.85,
+    }),
+    makeItem({
+      dedupId: 'a3'.repeat(32),
+      captureTimestamp: baseTs + 1500,
+      placeName: 'Goa, India',
+      aiTags: ['beach', 'friends'],
+      aestheticScore: 0.8,
+    }),
+  ]);
+
+  assert.ok(items.every((i) => i.burstGroupId && i.burstGroupId.startsWith('burst_')));
+
+  const clusters = buildMemoryClusters(items, Date.UTC(2026, 11, 7));
+  assert.ok(clusters.some((c) => c.kind === 'trip' && c.title.includes('Goa')));
+  assert.ok(clusters.some((c) => c.kind === 'burst'));
+  assert.ok(clusters.some((c) => c.kind === 'cinematic_3d'));
+  assert.ok(Object.keys(MUSIC_TRACKS).includes('song_sunflower'));
+  assert.ok(Object.keys(MUSIC_TRACKS).includes('song_warm_memories'));
+
+  const edl = buildDeterministicEdl(items, { title: 'Goa Cut' });
+  assert.equal(edl.clips.length, 3);
+  assert.ok(edl.totalDurationMs > 3000);
+});
+
+test('extractJsonFromModelText handles Markdown code fences around Nemotron JSON', () => {
+  const raw = '```json\n{"category":"Bike","caption":"Night ride","tags":["bike","night"]}\n```';
+  const parsed = JSON.parse(extractJsonFromModelText(raw)) as { category: string; tags: string[] };
+  assert.equal(parsed.category, 'Bike');
+  assert.deepEqual(parsed.tags, ['bike', 'night']);
 });

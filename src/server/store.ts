@@ -42,6 +42,10 @@ const DEFAULT_CONFIG: VaultConfig = {
   githubBranch: 'main',
   githubManifestPath: 'manifest.enc',
   githubPat: '',
+  aiEnabled: true,
+  aiApiBaseUrl: 'https://api.bluesminds.com/v1',
+  aiApiKey: '',
+  aiModel: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
 };
 
 export function writeJsonAtomic(filePath: string, data: unknown): void {
@@ -357,6 +361,9 @@ export class VaultStore {
       ),
       githubConfigured: Boolean(
         db.config.githubOwner && db.config.githubRepo && db.config.githubPat
+      ),
+      aiConfigured: Boolean(
+        db.config.aiEnabled !== false && (db.config.aiApiKey?.trim() || process.env.AI_API_KEY)
       ),
     };
   }

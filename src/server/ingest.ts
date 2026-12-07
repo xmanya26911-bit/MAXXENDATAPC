@@ -1,7 +1,16 @@
 import crypto from 'crypto';
+import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import { promisify } from 'util';
 import type { MediaItem } from '../types/vault';
+import {
+  assignBurstGroups,
+  extractMediaMetadataFromBuffer,
+  probeMediaWithFfprobe,
+  type ExtractedMediaMetadata,
+} from '../utils/mediaMetadata';
+import { resolveOfflinePlaceName } from '../utils/offlinePlaces';
 import {
   MXD_IV_BYTES,
   MXD_MAGIC,
@@ -9,11 +18,40 @@ import {
   computeDedupIdBuffer,
   computeDedupIdStream,
   computeSha256File,
+  decryptMxdBuffer,
   encryptMxdBuffer,
 } from './crypto';
 import { sanitizeIdentifier } from './paths';
 import { VaultStore, writeBufferAtomic } from './store';
 import { triggerBackgroundSync } from './sync';
+
+const execFileAsync = promisify(execFile);
+
+async function tryExtractVideoPosterJpeg(
+  srcVideoPath: string,
+  tmpOutJpg: string
+): Promise<Buffer | null> {
+  try {
+    await execFileAsync(
+      'ffmpeg',
+      ['-y', '-ss', '00:00:01', '-i', srcVideoPath, '-vframes', '1', '-vf', 'scale=384:-1', '-q:v', '4', tmpOutJpg],
+      { timeout: 15_000 }
+    );
+    if (fs.existsSync(tmpOutJpg)) {
+      const buf = fs.readFileSync(tmpOutJpg);
+      if (buf.length > 0) return buf;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      if (fs.existsSync(tmpOutJpg)) fs.unlinkSync(tmpOutJpg);
+    } catch {
+      // ignore
+    }
+  }
+}
 
 export async function encryptFileToMxdStream(
   srcPlaintextPath: string,
@@ -144,9 +182,41 @@ export async function ingestWebPlaintext(
     options.mimeType.startsWith('video/') ||
     /\.(mp4|m4v|mov|webm|mkv|3gp)$/i.test(options.originalFilename);
 
+  let extractedMeta: ExtractedMediaMetadata = {};
   if (options.plaintextBuffer) {
+    extractedMeta = extractMediaMetadataFromBuffer(
+      options.plaintextBuffer,
+      options.originalFilename,
+      options.mimeType
+    );
     writeBufferAtomic(blobFullPath, encryptMxdBuffer(options.plaintextBuffer, masterKey));
   } else if (options.plaintextPath) {
+    const fd = fs.openSync(options.plaintextPath, 'r');
+    try {
+      const headSize = Math.min(256 * 1024, fs.statSync(options.plaintextPath).size);
+      const headBuf = Buffer.alloc(headSize);
+      fs.readSync(fd, headBuf, 0, headSize, 0);
+      extractedMeta = extractMediaMetadataFromBuffer(
+        headBuf,
+        options.originalFilename,
+        options.mimeType
+      );
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (isVideo) {
+      const probed = await probeMediaWithFfprobe(options.plaintextPath);
+      extractedMeta = {
+        ...extractedMeta,
+        captureTimestamp: probed.captureTimestamp ?? extractedMeta.captureTimestamp,
+        latitude: probed.latitude ?? extractedMeta.latitude,
+        longitude: probed.longitude ?? extractedMeta.longitude,
+        placeName: probed.placeName || extractedMeta.placeName,
+        width: probed.width ?? extractedMeta.width,
+        height: probed.height ?? extractedMeta.height,
+        durationMs: probed.durationMs ?? extractedMeta.durationMs,
+      };
+    }
     await encryptFileToMxdStream(options.plaintextPath, blobFullPath, masterKey);
   }
 
@@ -154,19 +224,56 @@ export async function ingestWebPlaintext(
     fs.mkdirSync(path.dirname(thumbFullPath), { recursive: true });
     fs.copyFileSync(blobFullPath, thumbFullPath);
   } else {
-    const svg = buildVideoThumbSvg(options.originalFilename, originalSizeBytes);
-    writeBufferAtomic(thumbFullPath, encryptMxdBuffer(svg, masterKey));
+    let posterJpeg: Buffer | null = null;
+    if (options.plaintextPath) {
+      posterJpeg = await tryExtractVideoPosterJpeg(
+        options.plaintextPath,
+        path.join(store.tmpDir, `poster_${dedupId.slice(0, 12)}.jpg`)
+      );
+    } else if (options.plaintextBuffer) {
+      const tmpVid = path.join(store.tmpDir, `vid_${dedupId.slice(0, 12)}.mp4`);
+      fs.mkdirSync(store.tmpDir, { recursive: true });
+      fs.writeFileSync(tmpVid, options.plaintextBuffer);
+      try {
+        if (!extractedMeta.durationMs || !extractedMeta.captureTimestamp) {
+          const probed = await probeMediaWithFfprobe(tmpVid);
+          extractedMeta = {
+            ...extractedMeta,
+            captureTimestamp: probed.captureTimestamp ?? extractedMeta.captureTimestamp,
+            latitude: probed.latitude ?? extractedMeta.latitude,
+            longitude: probed.longitude ?? extractedMeta.longitude,
+            placeName: probed.placeName || extractedMeta.placeName,
+            width: probed.width ?? extractedMeta.width,
+            height: probed.height ?? extractedMeta.height,
+            durationMs: probed.durationMs ?? extractedMeta.durationMs,
+          };
+        }
+        posterJpeg = await tryExtractVideoPosterJpeg(
+          tmpVid,
+          path.join(store.tmpDir, `poster_${dedupId.slice(0, 12)}.jpg`)
+        );
+      } finally {
+        try {
+          if (fs.existsSync(tmpVid)) fs.unlinkSync(tmpVid);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const thumbBytes = posterJpeg ?? buildVideoThumbSvg(options.originalFilename, originalSizeBytes);
+    writeBufferAtomic(thumbFullPath, encryptMxdBuffer(thumbBytes, masterKey));
   }
 
   const encryptedSizeBytes = fs.statSync(blobFullPath).size;
   const thumbSizeBytes = fs.statSync(thumbFullPath).size;
   const blobSha256 = await computeSha256File(blobFullPath);
 
+  const resolvedCaptureTs = extractedMeta.captureTimestamp ?? (options.captureTimestamp || Date.now());
   const newItem: MediaItem = {
     uuid: crypto.randomUUID(),
     originalFilename: path.basename(options.originalFilename) || `${dedupId.slice(0, 12)}.bin`,
     mimeType: options.mimeType || 'application/octet-stream',
-    captureTimestamp: options.captureTimestamp || Date.now(),
+    captureTimestamp: resolvedCaptureTs,
     importedAt: Date.now(),
     originalSizeBytes,
     encryptedSizeBytes,
@@ -174,9 +281,14 @@ export async function ingestWebPlaintext(
     dedupId,
     blobSha256,
     isVideo,
-    durationMs: 0,
-    width: 0,
-    height: 0,
+    durationMs: extractedMeta.durationMs ?? 0,
+    width: extractedMeta.width ?? 0,
+    height: extractedMeta.height ?? 0,
+    latitude: extractedMeta.latitude ?? null,
+    longitude: extractedMeta.longitude ?? null,
+    placeName: extractedMeta.placeName ?? '',
+    cameraModel: extractedMeta.cameraModel ?? '',
+    subSecTimeMs: extractedMeta.subSecTimeMs ?? 0,
     pcSynced: true,
     hfSynced: false,
     phoneSynced: Boolean(options.fromPhone),
@@ -200,6 +312,7 @@ export async function ingestWebPlaintext(
     if (!freshDb.albums.includes(album)) freshDb.albums.push(album);
   }
   freshDb.items.push(newItem);
+  freshDb.items = assignBurstGroups(freshDb.items);
   store.saveDatabase(freshDb);
 
   triggerBackgroundSync(store, newItem.dedupId);
@@ -218,6 +331,14 @@ export interface AndroidChunkHeaders {
   originalFilename: string;
   mimeType: string;
   captureTimestamp: number;
+  latitude?: number | null;
+  longitude?: number | null;
+  placeName?: string;
+  cameraModel?: string;
+  subSecTimeMs?: number;
+  width?: number;
+  height?: number;
+  durationMs?: number;
 }
 
 /**
@@ -300,12 +421,29 @@ export async function handleAndroidChunkUpload(
     headers.mimeType.startsWith('video/') ||
     /\.(mp4|m4v|mov|webm|mkv|3gp)$/i.test(headers.originalFilename);
 
+  const resolvedPlaceName =
+    headers.placeName?.trim() ||
+    resolveOfflinePlaceName(headers.latitude, headers.longitude);
+
   if (existing) {
     existing.pcSynced = true;
     existing.phoneSynced = true;
     existing.blobSha256 = actualSha256;
     existing.encryptedSizeBytes = encryptedSizeBytes;
     if (thumbSizeBytes > 0) existing.thumbSizeBytes = thumbSizeBytes;
+    if (headers.captureTimestamp > 0 && (!existing.captureTimestamp || headers.captureTimestamp < existing.captureTimestamp)) {
+      existing.captureTimestamp = headers.captureTimestamp;
+    }
+    if (typeof headers.latitude === 'number' && typeof headers.longitude === 'number') {
+      existing.latitude = headers.latitude;
+      existing.longitude = headers.longitude;
+      if (resolvedPlaceName) existing.placeName = resolvedPlaceName;
+    }
+    if (headers.cameraModel) existing.cameraModel = headers.cameraModel;
+    if (headers.width && !existing.width) existing.width = headers.width;
+    if (headers.height && !existing.height) existing.height = headers.height;
+    if (headers.durationMs && !existing.durationMs) existing.durationMs = headers.durationMs;
+    if (headers.subSecTimeMs && !existing.subSecTimeMs) existing.subSecTimeMs = headers.subSecTimeMs;
     existing.integrityStatus = 'verified';
     existing.lastVerifiedAt = Date.now();
   } else {
@@ -321,9 +459,14 @@ export async function handleAndroidChunkUpload(
       dedupId,
       blobSha256: actualSha256,
       isVideo,
-      durationMs: 0,
-      width: 0,
-      height: 0,
+      durationMs: headers.durationMs ?? 0,
+      width: headers.width ?? 0,
+      height: headers.height ?? 0,
+      latitude: headers.latitude ?? null,
+      longitude: headers.longitude ?? null,
+      placeName: resolvedPlaceName,
+      cameraModel: headers.cameraModel ?? '',
+      subSecTimeMs: headers.subSecTimeMs ?? 0,
       pcSynced: true,
       hfSynced: false,
       phoneSynced: true,
@@ -341,6 +484,7 @@ export async function handleAndroidChunkUpload(
   if (db.deletedDedupIds && dedupId in db.deletedDedupIds) {
     delete db.deletedDedupIds[dedupId];
   }
+  db.items = assignBurstGroups(db.items);
   store.saveDatabase(db);
   triggerBackgroundSync(store, dedupId);
 
@@ -350,6 +494,112 @@ export async function handleAndroidChunkUpload(
     dedupId,
     blobSha256: actualSha256,
   };
+}
+
+/**
+ * Scans local encrypted blobs on D:\MAXXENDATA to heal capture timestamps (EXIF DateTimeOriginal /
+ * MP4 creation_time / filename date), GPS offline places, camera model, dimensions, duration,
+ * and burst groupings for items imported prior to deep metadata extraction.
+ */
+export async function backfillVaultMetadata(store: VaultStore): Promise<{
+  scanned: number;
+  updated: number;
+  burstGroups: number;
+}> {
+  const masterKey = store.getMasterKey();
+  const db = store.getDatabase();
+  let scanned = 0;
+  let updated = 0;
+
+  for (const item of db.items) {
+    if (item.trashedAt !== null) continue;
+    const needsMeta =
+      !item.placeName ||
+      !item.cameraModel ||
+      !item.width ||
+      !item.height ||
+      (item.isVideo && !item.durationMs) ||
+      Math.abs(item.captureTimestamp - item.importedAt) < 120_000;
+    if (!needsMeta) continue;
+
+    const blobPath = store.blobPathFor(item.dedupId);
+    if (!fs.existsSync(blobPath)) continue;
+
+    scanned++;
+    try {
+      const encrypted = fs.readFileSync(blobPath);
+      const plaintext = decryptMxdBuffer(encrypted, masterKey);
+      let meta = extractMediaMetadataFromBuffer(plaintext, item.originalFilename, item.mimeType);
+      if (item.isVideo && (!meta.durationMs || !meta.width || !meta.captureTimestamp)) {
+        const tmpVid = path.join(store.tmpDir, `backfill_${item.dedupId.slice(0, 12)}.mp4`);
+        fs.mkdirSync(store.tmpDir, { recursive: true });
+        fs.writeFileSync(tmpVid, plaintext);
+        try {
+          const probed = await probeMediaWithFfprobe(tmpVid);
+          meta = {
+            ...meta,
+            captureTimestamp: probed.captureTimestamp ?? meta.captureTimestamp,
+            latitude: probed.latitude ?? meta.latitude,
+            longitude: probed.longitude ?? meta.longitude,
+            placeName: probed.placeName || meta.placeName,
+            width: probed.width ?? meta.width,
+            height: probed.height ?? meta.height,
+            durationMs: probed.durationMs ?? meta.durationMs,
+          };
+        } finally {
+          try {
+            if (fs.existsSync(tmpVid)) fs.unlinkSync(tmpVid);
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      let changed = false;
+      if (meta.captureTimestamp && meta.captureTimestamp !== item.captureTimestamp && meta.captureTimestamp < item.importedAt) {
+        item.captureTimestamp = meta.captureTimestamp;
+        changed = true;
+      }
+      if (meta.latitude !== undefined && meta.longitude !== undefined && item.latitude == null) {
+        item.latitude = meta.latitude;
+        item.longitude = meta.longitude;
+        changed = true;
+      }
+      const nextPlace = meta.placeName || resolveOfflinePlaceName(item.latitude, item.longitude);
+      if (nextPlace && !item.placeName) {
+        item.placeName = nextPlace;
+        changed = true;
+      }
+      if (meta.cameraModel && !item.cameraModel) {
+        item.cameraModel = meta.cameraModel;
+        changed = true;
+      }
+      if (meta.width && !item.width) {
+        item.width = meta.width;
+        changed = true;
+      }
+      if (meta.height && !item.height) {
+        item.height = meta.height;
+        changed = true;
+      }
+      if (meta.durationMs && !item.durationMs) {
+        item.durationMs = meta.durationMs;
+        changed = true;
+      }
+      if (meta.subSecTimeMs && !item.subSecTimeMs) {
+        item.subSecTimeMs = meta.subSecTimeMs;
+        changed = true;
+      }
+      if (changed) updated++;
+    } catch {
+      // ignore corrupted or oversized item during opportunistic backfill
+    }
+  }
+
+  db.items = assignBurstGroups(db.items);
+  const burstIds = new Set(db.items.map((i) => i.burstGroupId).filter(Boolean));
+  store.saveDatabase(db);
+  return { scanned, updated, burstGroups: burstIds.size };
 }
 
 const SAMPLE_ASSETS = [

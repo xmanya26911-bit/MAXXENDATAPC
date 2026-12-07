@@ -14,6 +14,10 @@ export interface VaultConfig {
   githubBranch: string;
   githubManifestPath: string;
   githubPat: string;
+  aiEnabled?: boolean;
+  aiApiBaseUrl?: string;
+  aiApiKey?: string;
+  aiModel?: string;
 }
 
 export interface KeyMeta {
@@ -44,6 +48,12 @@ export interface VaultLedgerItem {
   height: number;
   pcSynced: boolean;
   hfSynced: boolean;
+  latitude?: number | null;
+  longitude?: number | null;
+  placeName?: string;
+  cameraModel?: string;
+  subSecTimeMs?: number;
+  burstGroupId?: string;
 }
 
 export interface VaultLedgerDocument {
@@ -60,10 +70,46 @@ export interface MediaItem extends VaultLedgerItem {
   aiTags: string[];
   aiCaption?: string;
   aiCategory?: string;
+  aestheticScore?: number;
+  highlightStartMs?: number;
+  highlightEndMs?: number;
+  is3DCapable?: boolean;
+  subjectBox?: [number, number, number, number] | null;
+  aiIndexedAt?: number | null;
   trashedAt: number | null;
   purgeAt: number | null;
   integrityStatus: IntegrityStatus;
   lastVerifiedAt: number | null;
+}
+
+export interface MemoryCluster {
+  id: string;
+  kind: 'trip' | 'on_this_day' | 'theme' | 'burst' | 'cinematic_3d' | 'custom';
+  title: string;
+  subtitle: string;
+  dateLabel: string;
+  coverDedupId: string;
+  itemDedupIds: string[];
+  suggestedTrackId: string;
+  createdAt: number;
+}
+
+export interface AiDirectorClip {
+  dedupId: string;
+  durationMs: number;
+  trimStartMs: number;
+  trimEndMs: number;
+  motion: 'zoom_in' | 'zoom_out' | 'pan_left' | 'pan_right' | 'parallax_3d' | 'burst_loop' | 'video';
+  transition: 'crossfade' | 'beat_flash' | 'zoom_cut' | 'slide';
+  caption?: string;
+}
+
+export interface AiDirectorEdl {
+  title: string;
+  subtitle: string;
+  trackId: string;
+  totalDurationMs: number;
+  clips: AiDirectorClip[];
 }
 
 export interface VaultDatabase {
@@ -103,6 +149,7 @@ export interface VaultHealth {
   };
   hfConfigured: boolean;
   githubConfigured: boolean;
+  aiConfigured?: boolean;
 }
 
 export interface ScrubberReportItem {
@@ -141,4 +188,8 @@ export interface VaultPairingPayload {
   githubBranch: string;
   githubManifestPath: string;
   githubPat: string;
+  aiEnabled?: boolean;
+  aiApiBaseUrl?: string;
+  aiApiKey?: string;
+  aiModel?: string;
 }

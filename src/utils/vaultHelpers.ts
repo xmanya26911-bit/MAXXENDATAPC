@@ -79,11 +79,19 @@ export function filterMediaItems(
       const dt = new Date(item.captureTimestamp);
       const dateStr = dt.toISOString().slice(0, 10);
       const monthLabel = `${MONTH_NAMES[dt.getUTCMonth()]} ${dt.getUTCFullYear()}`.toLowerCase();
+      const extraFlags = [
+        item.isVideo ? 'video mp4 clip' : 'photo image',
+        item.is3DCapable ? '3d cinematic depth' : '',
+        item.burstGroupId ? 'burst animation' : '',
+      ].join(' ');
       const haystack = [
         item.originalFilename,
         item.dedupId,
         dateStr,
         monthLabel,
+        item.placeName ?? '',
+        item.cameraModel ?? '',
+        extraFlags,
         ...item.albums,
         ...item.aiTags,
         item.aiCategory ?? '',
@@ -91,7 +99,8 @@ export function filterMediaItems(
       ]
         .join(' ')
         .toLowerCase();
-      if (!haystack.includes(query)) return false;
+      const terms = query.split(/\s+/).filter(Boolean);
+      if (!terms.every((term) => haystack.includes(term))) return false;
     }
 
     return true;
