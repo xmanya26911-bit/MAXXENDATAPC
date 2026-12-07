@@ -26,6 +26,7 @@ import { runBitRotScrubber } from './scrubber';
 import {
   buildHfBlobKey,
   buildHfThumbKey,
+  deleteMediaEverywhereFromPC,
   ensureBlobLocal,
   indexThumbnailsFromHF,
   restoreMissingFromHF,
@@ -379,6 +380,70 @@ test('thumbnails-first indexing, singleflight ensureBlobLocal, and repeat sync p
     assert.equal(idxAfterTrash.indexed, 0);
     assert.equal(idxAfterTrash.skippedExisting, 1);
     assert.equal(thumbGetCount, 1);
+  } finally {
+    fs.rmSync(tmpVault, { recursive: true, force: true });
+  }
+});
+
+test('deleteMediaEverywhereFromPC deletes PC files, HF S3 blob/thumb, and prevents HF resurrection via tombstones', async () => {
+  const tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), 'mxd-delete-everywhere-'));
+  try {
+    const store = new VaultStore(tmpVault);
+    store.setupVault('delete-passphrase');
+    const db = store.getDatabase();
+    db.config.hfBucket = 'MAXXENDATA';
+    db.config.hfPrefix = 'maxxendata';
+    db.config.hfAccessKey = 'HFAK_TEST';
+    db.config.hfSecretKey = 'SECRET_TEST';
+    store.saveDatabase(db);
+
+    const samplePlain = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), crypto.randomBytes(256)]);
+    const ingested = await ingestWebPlaintext(store, {
+      plaintextBuffer: samplePlain,
+      originalFilename: 'Holiday_Delete_Test.jpg',
+      mimeType: 'image/jpeg',
+      captureTimestamp: Date.now(),
+    });
+    assert.equal('item' in ingested, true);
+    if (!('item' in ingested)) return;
+    const { dedupId } = ingested.item;
+
+    const blobKey = buildHfBlobKey('maxxendata', dedupId);
+    const thumbKey = buildHfThumbKey('maxxendata', dedupId);
+    const deletedKeys: string[] = [];
+
+    const mockS3: HfS3Like = {
+      async send(cmd: unknown) {
+        const c = cmd as { constructor: { name: string }; input?: { Key?: string } };
+        if (c.constructor.name === 'DeleteObjectCommand') {
+          if (c.input?.Key) deletedKeys.push(c.input.Key);
+          return {};
+        }
+        if (c.constructor.name === 'ListObjectsV2Command') {
+          return {
+            IsTruncated: false,
+            Contents: [{ Key: blobKey, Size: 512, LastModified: new Date() }],
+          };
+        }
+        throw new Error(`Unexpected command: ${c.constructor.name}`);
+      },
+    };
+
+    const res = await deleteMediaEverywhereFromPC(store, [dedupId], { alsoDeleteHf: true }, mockS3);
+    assert.equal(res.deletedCount, 1);
+    assert.equal(res.hfDeletedCount, 1);
+    assert.equal(res.hfErrors.length, 0);
+    assert.equal(deletedKeys.includes(blobKey), true);
+    assert.equal(deletedKeys.includes(thumbKey), true);
+    assert.equal(fs.existsSync(store.blobPathFor(dedupId)), false);
+    assert.equal(fs.existsSync(store.thumbPathFor(dedupId)), false);
+    assert.equal(store.getDatabase().items.length, 0);
+    assert.equal(store.getDeletedDedupIds().includes(dedupId), true);
+
+    // Even if HF listing is momentarily stale and still returns the blobKey, tombstone blocks resurrection
+    const pullAfterDelete = await indexThumbnailsFromHF(store, mockS3);
+    assert.equal(pullAfterDelete.indexed, 0);
+    assert.equal(store.getDatabase().items.length, 0);
   } finally {
     fs.rmSync(tmpVault, { recursive: true, force: true });
   }

@@ -1,5 +1,17 @@
-import { useState } from 'react';
-import { CloudDownload, Film, Heart, Image as ImageIcon, ShieldAlert, Sparkles, Upload } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  Check,
+  CheckSquare,
+  CloudDownload,
+  Film,
+  Heart,
+  Image as ImageIcon,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { mediaThumbUrl } from '../api/vaultClient';
 import type { EnvironmentMode, MediaItem } from '../types/vault';
 import { formatBytes, groupItemsByMonthYear } from '../utils/vaultHelpers';
@@ -10,6 +22,7 @@ interface GalleryTimelineProps {
   environment: EnvironmentMode;
   onSelect: (item: MediaItem) => void;
   onToggleFavorite: (item: MediaItem) => void;
+  onDeleteBatch?: (items: MediaItem[]) => Promise<void>;
   onTriggerUpload: () => void;
   onImportSamples: () => void;
   importingSamples: boolean;
@@ -53,6 +66,7 @@ export function GalleryTimeline({
   environment,
   onSelect,
   onToggleFavorite,
+  onDeleteBatch,
   onTriggerUpload,
   onImportSamples,
   importingSamples,
@@ -60,6 +74,51 @@ export function GalleryTimeline({
   onRestoreFromHf,
   restoringHf,
 }: GalleryTimelineProps) {
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [deletingBatch, setDeletingBatch] = useState(false);
+
+  useEffect(() => {
+    const valid = new Set(items.map((i) => i.dedupId));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(Array.from(prev).filter((id) => valid.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [items]);
+
+  function toggleSelection(dedupId: string) {
+    setConfirmBatchDelete(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(dedupId)) {
+        next.delete(dedupId);
+      } else {
+        next.add(dedupId);
+      }
+      return next;
+    });
+  }
+
+  function exitSelectionMode() {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+    setConfirmBatchDelete(false);
+  }
+
+  async function handleConfirmBatchDelete() {
+    if (!onDeleteBatch || selectedIds.size === 0) return;
+    setDeletingBatch(true);
+    try {
+      const chosen = items.filter((i) => selectedIds.has(i.dedupId));
+      await onDeleteBatch(chosen);
+      exitSelectionMode();
+    } finally {
+      setDeletingBatch(false);
+    }
+  }
+
   const groups = groupItemsByMonthYear(items);
 
   if (groups.length === 0) {
@@ -107,7 +166,79 @@ export function GalleryTimeline({
   }
 
   return (
-    <div className="space-y-10">
+    <div className="space-y-8">
+      {onDeleteBatch && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#27272A] bg-[#121216] px-4 py-2.5 text-xs">
+          {!selectionMode ? (
+            <>
+              <span className="text-zinc-400">
+                Select multiple photos or videos to delete them across PC, Hugging Face Bucket &amp; Phone at once.
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectionMode(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-1.5 font-medium text-zinc-200 hover:bg-[#22222A] cursor-pointer"
+              >
+                <CheckSquare className="w-3.5 h-3.5 text-blue-400" />
+                <span>Select Photos / Videos</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-white">{selectedIds.size} selected</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmBatchDelete(false);
+                    setSelectedIds(new Set(items.map((i) => i.dedupId)));
+                  }}
+                  className="rounded-md border border-[#27272A] bg-[#1A1A20] px-2.5 py-1 text-zinc-200 hover:bg-[#23232B] cursor-pointer"
+                >
+                  Select All ({items.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={exitSelectionMode}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#27272A] bg-[#1A1A20] px-2.5 py-1 text-zinc-300 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Cancel</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedIds.size > 0 && !confirmBatchDelete && (
+                  <button
+                    type="button"
+                    disabled={deletingBatch}
+                    onClick={() => setConfirmBatchDelete(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-950/30 px-3 py-1.5 font-medium text-red-200 hover:bg-red-950/50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Everywhere ({selectedIds.size})</span>
+                  </button>
+                )}
+                {confirmBatchDelete && (
+                  <>
+                    <span className="text-red-300 font-medium">
+                      Erase {selectedIds.size} item(s) from PC, HF &amp; Phone?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={deletingBatch}
+                      onClick={handleConfirmBatchDelete}
+                      className="rounded-lg bg-red-600 px-3 py-1.5 font-medium text-white hover:bg-red-500 disabled:opacity-50 cursor-pointer"
+                    >
+                      {deletingBatch ? 'Deleting…' : 'Confirm Delete All'}
+                    </button>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {groups.map((group) => (
         <section key={group.key} aria-labelledby={`month-${group.key}`}>
           <div className="flex items-baseline justify-between border-b border-[#27272A] pb-2.5 mb-4">
@@ -120,31 +251,49 @@ export function GalleryTimeline({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {group.items.map((item) => (
+            {group.items.map((item) => {
+              const isSelected = selectedIds.has(item.dedupId);
+              return (
               <article
                 key={item.dedupId}
-                className="group relative rounded-xl border border-[#27272A] bg-[#121216] overflow-hidden flex flex-col"
+                className={`group relative rounded-xl border overflow-hidden flex flex-col bg-[#121216] transition-colors ${
+                  isSelected ? 'border-blue-500 ring-2 ring-blue-500/40' : 'border-[#27272A]'
+                }`}
               >
                 <div className="relative aspect-[4/3] bg-[#09090B] overflow-hidden">
                   <button
                     type="button"
-                    onClick={() => onSelect(item)}
-                    aria-label={`Inspect ${item.originalFilename}`}
+                    onClick={() => (selectionMode ? toggleSelection(item.dedupId) : onSelect(item))}
+                    aria-label={selectionMode ? `Toggle select ${item.originalFilename}` : `Inspect ${item.originalFilename}`}
                     className="w-full h-full block text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                   >
                     <MediaCardThumb item={item} />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent opacity-80 group-hover:opacity-95 transition-opacity" />
                   </button>
 
-                  <div className="absolute top-2.5 left-2.5 pointer-events-none">
-                    <ShieldBadgeRow
-                      phoneSynced={item.phoneSynced}
-                      pcSynced={item.pcSynced}
-                      hfSynced={item.hfSynced}
-                      environment={environment}
-                      compact
-                    />
-                  </div>
+                  {selectionMode ? (
+                    <div className="absolute top-2.5 left-2.5 pointer-events-none">
+                      <span
+                        className={`inline-flex items-center justify-center w-6 h-6 rounded-full border text-white ${
+                          isSelected
+                            ? 'bg-blue-600 border-blue-400'
+                            : 'bg-black/60 border-zinc-400/70'
+                        }`}
+                      >
+                        {isSelected && <Check className="w-3.5 h-3.5" />}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="absolute top-2.5 left-2.5 pointer-events-none">
+                      <ShieldBadgeRow
+                        phoneSynced={item.phoneSynced}
+                        pcSynced={item.pcSynced}
+                        hfSynced={item.hfSynced}
+                        environment={environment}
+                        compact
+                      />
+                    </div>
+                  )}
 
                   <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
                     {item.integrityStatus === 'corrupted' || item.integrityStatus === 'missing' ? (
@@ -211,7 +360,8 @@ export function GalleryTimeline({
                   <span className="font-mono text-[11px] text-zinc-500 shrink-0">MXD1</span>
                 </div>
               </article>
-            ))}
+              );
+            })}
           </div>
         </section>
       ))}

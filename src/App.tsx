@@ -18,6 +18,7 @@ import {
   getSessionToken,
   importSampleMedia,
   lockVault,
+  purgeMediaBatchPermanently,
   purgeMediaPermanently,
   restoreFromHF,
   setSessionToken,
@@ -261,10 +262,36 @@ export default function App() {
     try {
       const res = await purgeMediaPermanently(item.dedupId);
       setItems((prev) => prev.filter((i) => i.dedupId !== item.dedupId));
+      if (lightboxItem?.dedupId === item.dedupId) setLightboxItem(null);
       setHealth(res.health);
-      showNotice('ok', `Permanently purged ${item.originalFilename}.`);
+      const hfSuffix =
+        res.hfErrors && res.hfErrors.length > 0
+          ? ` (HF delete warning: ${res.hfErrors[0]})`
+          : res.hfDeletedCount
+            ? ' across PC D:\\, HF Bucket & Phone sync'
+            : ' across PC D:\\ & Phone sync';
+      showNotice('ok', `Deleted ${item.originalFilename}${hfSuffix}.`);
     } catch (err) {
       showNotice('err', err instanceof Error ? err.message : 'Failed to purge item.');
+    }
+  }
+
+  async function handlePurgeBatch(selectedItems: MediaItem[]) {
+    const ids = selectedItems.map((i) => i.dedupId);
+    if (ids.length === 0) return;
+    try {
+      const res = await purgeMediaBatchPermanently(ids);
+      const idSet = new Set(ids);
+      setItems((prev) => prev.filter((i) => !idSet.has(i.dedupId)));
+      if (lightboxItem && idSet.has(lightboxItem.dedupId)) setLightboxItem(null);
+      setHealth(res.health);
+      const warn = res.hfErrors.length > 0 ? ` (${res.hfErrors.length} HF error)` : '';
+      showNotice(
+        'ok',
+        `Deleted ${res.deletedCount} item(s) across PC D:\\, HF Bucket (${res.hfDeletedCount}) & Phone sync${warn}.`
+      );
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to delete selected items.');
     }
   }
 
@@ -646,6 +673,7 @@ export default function App() {
               environment={health.environment}
               onSelect={(item) => setLightboxItem(item)}
               onToggleFavorite={handleToggleFavorite}
+              onDeleteBatch={handlePurgeBatch}
               onTriggerUpload={() => fileInputRef.current?.click()}
               onImportSamples={handleImportSamples}
               importingSamples={importingSamples}
@@ -691,6 +719,7 @@ export default function App() {
             items={trashedItems}
             onRestore={handleRestoreFromTrash}
             onPurgePermanent={handlePurgePermanent}
+            onEmptyTrash={() => handlePurgeBatch(trashedItems)}
           />
         )}
       </main>
@@ -734,6 +763,7 @@ export default function App() {
           onToggleFavorite={handleToggleFavorite}
           onSaveAlbums={handleSaveAlbums}
           onMoveToTrash={handleMoveToTrash}
+          onDeleteEverywhere={handlePurgePermanent}
         />
       )}
 

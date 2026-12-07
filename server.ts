@@ -15,8 +15,10 @@ import { sanitizeIdentifier } from './src/server/paths';
 import { runBitRotScrubber } from './src/server/scrubber';
 import { SERVER_VERSION, VaultStore, writeBufferAtomic } from './src/server/store';
 import {
+  deleteMediaEverywhereFromPC,
   ensureBlobLocal,
   getHfPullStatus,
+  purgeExpiredTrashEverywhere,
   restoreBlobFromHF,
   restoreIndexFromGitHubLedger,
   startThumbnailsFirstHfPull,
@@ -31,8 +33,8 @@ const store = new VaultStore();
 
 // Periodic 60-day trash cleanup and stale tmp directory maintenance
 setInterval(() => {
+  purgeExpiredTrashEverywhere(store).catch(() => {});
   try {
-    store.purgeExpiredTrash();
     store.cleanStaleTempDirs();
   } catch {
     // ignore
@@ -244,7 +246,7 @@ app.get('/api/thumbs/:dedupId', requireCompanionAuth, (req: Request, res: Respon
 });
 
 app.get('/api/companion/timeline', requireCompanionAuth, (_req: Request, res: Response) => {
-  store.purgeExpiredTrash();
+  purgeExpiredTrashEverywhere(store).catch(() => {});
   const db = store.getDatabase();
   const items = db.items
     .filter((i) => i.trashedAt === null)
@@ -266,7 +268,38 @@ app.get('/api/companion/timeline', requireCompanionAuth, (_req: Request, res: Re
       pcSynced: i.pcSynced,
       hfSynced: i.hfSynced,
     }));
-  res.json({ items });
+  res.json({
+    items,
+    deletedDedupIds: store.getDeletedDedupIds(),
+  });
+});
+
+app.delete('/api/companion/media/:dedupId', requireCompanionAuth, async (req: Request, res: Response) => {
+  try {
+    const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
+    const alsoDeleteHf = req.query.hf !== 'false';
+    const result = await deleteMediaEverywhereFromPC(store, [dedupId], { alsoDeleteHf });
+    res.json({ ok: true, ...result, health: store.getHealth() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Companion delete failed.' });
+  }
+});
+
+app.post('/api/companion/delete-batch', requireCompanionAuth, async (req: Request, res: Response) => {
+  try {
+    const { dedupIds, alsoDeleteHf } = req.body ?? {};
+    if (!Array.isArray(dedupIds)) {
+      res.status(400).json({ error: 'dedupIds array is required.' });
+      return;
+    }
+    const cleanIds = dedupIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+    const result = await deleteMediaEverywhereFromPC(store, cleanIds, {
+      alsoDeleteHf: alsoDeleteHf !== false,
+    });
+    res.json({ ok: true, ...result, health: store.getHealth() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Companion batch delete failed.' });
+  }
 });
 
 app.get('/api/companion/profile', requireCompanionAuth, (_req: Request, res: Response) => {
@@ -681,13 +714,28 @@ app.patch('/api/media/:dedupId', requireBrowserUnlocked, (req: Request, res: Res
   }
 });
 
-app.delete('/api/media/:dedupId', requireBrowserUnlocked, (req: Request, res: Response) => {
+app.delete('/api/media/:dedupId', requireBrowserUnlocked, async (req: Request, res: Response) => {
   try {
     const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
-    store.purgeItemPermanently(dedupId);
-    res.json({ deleted: true, health: store.getHealth() });
+    const result = await deleteMediaEverywhereFromPC(store, [dedupId], { alsoDeleteHf: true });
+    res.json({ deleted: true, ...result, health: store.getHealth() });
   } catch (err) {
-    res.status(404).json({ error: err instanceof Error ? err.message : 'Purge failed.' });
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Delete failed.' });
+  }
+});
+
+app.post('/api/media/delete-batch', requireBrowserUnlocked, async (req: Request, res: Response) => {
+  try {
+    const { dedupIds } = req.body ?? {};
+    if (!Array.isArray(dedupIds) || dedupIds.length === 0) {
+      res.status(400).json({ error: 'Non-empty dedupIds array is required.' });
+      return;
+    }
+    const cleanIds = dedupIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+    const result = await deleteMediaEverywhereFromPC(store, cleanIds, { alsoDeleteHf: true });
+    res.json({ deleted: true, ...result, health: store.getHealth() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Batch delete failed.' });
   }
 });
 

@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { pipeline } from 'stream/promises';
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
@@ -142,6 +143,119 @@ export async function syncAllPendingToHF(store: VaultStore): Promise<{
   }
 
   return { uploaded, failed };
+}
+
+function isS3NotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+  return (
+    e.name === 'NoSuchKey' ||
+    e.Code === 'NoSuchKey' ||
+    e.name === 'NotFound' ||
+    e.$metadata?.httpStatusCode === 404
+  );
+}
+
+/**
+ * Deletes both encrypted blob (`blobs/<dedupId>.mxd`) and encrypted thumbnail
+ * (`thumbs/<dedupId>.thumb.mxd`) from Hugging Face S3 Bucket.
+ */
+export async function deleteItemFromHF(
+  config: VaultConfig,
+  dedupId: string,
+  s3Override?: HfS3Like
+): Promise<{ hfDeleted: boolean; hfError?: string }> {
+  const hasHf = Boolean(config.hfBucket && config.hfAccessKey && config.hfSecretKey);
+  if (!hasHf && !s3Override) {
+    return { hfDeleted: false };
+  }
+
+  const cleanId = dedupId.trim().toLowerCase();
+  const s3: HfS3Like = s3Override ?? createHfS3Client(config);
+  const bucket = config.hfBucket.trim();
+  const blobKey = buildHfBlobKey(config.hfPrefix, cleanId);
+  const thumbKey = buildHfThumbKey(config.hfPrefix, cleanId);
+
+  try {
+    try {
+      await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: blobKey }));
+    } catch (err) {
+      if (!isS3NotFoundError(err)) throw err;
+    }
+    try {
+      await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: thumbKey }));
+    } catch (err) {
+      if (!isS3NotFoundError(err)) throw err;
+    }
+    return { hfDeleted: true };
+  } catch (err) {
+    return {
+      hfDeleted: false,
+      hfError: err instanceof Error ? err.message : 'HF S3 DeleteObject failed',
+    };
+  }
+}
+
+/**
+ * All-in-one permanent delete from PC D:\MAXXENDATA, tombstones (`deletedDedupIds` for Phone sync),
+ * and Hugging Face S3 Bucket (`blobs/` & `thumbs/`).
+ */
+export async function deleteMediaEverywhereFromPC(
+  store: VaultStore,
+  dedupIds: string[],
+  options: { alsoDeleteHf?: boolean } = {},
+  s3Override?: HfS3Like
+): Promise<{
+  deletedDedupIds: string[];
+  deletedCount: number;
+  hfDeletedCount: number;
+  hfErrors: string[];
+}> {
+  const purgedIds = store.purgeDedupIdsLocally(dedupIds);
+  if (purgedIds.length === 0) {
+    return { deletedDedupIds: [], deletedCount: 0, hfDeletedCount: 0, hfErrors: [] };
+  }
+
+  let hfDeletedCount = 0;
+  const hfErrors: string[] = [];
+
+  if (options.alsoDeleteHf !== false) {
+    const db = store.getDatabase();
+    const DELETE_CONCURRENCY = 6;
+    for (let i = 0; i < purgedIds.length; i += DELETE_CONCURRENCY) {
+      const batch = purgedIds.slice(i, i + DELETE_CONCURRENCY);
+      const results = await Promise.all(
+        batch.map(async (id) => ({ id, res: await deleteItemFromHF(db.config, id, s3Override) }))
+      );
+      for (const { id, res } of results) {
+        if (res.hfDeleted) {
+          hfDeletedCount++;
+        } else if (res.hfError) {
+          hfErrors.push(`${id.slice(0, 12)}: ${res.hfError}`);
+        }
+      }
+    }
+  }
+
+  return {
+    deletedDedupIds: purgedIds,
+    deletedCount: purgedIds.length,
+    hfDeletedCount,
+    hfErrors,
+  };
+}
+
+export async function purgeExpiredTrashEverywhere(
+  store: VaultStore,
+  s3Override?: HfS3Like
+): Promise<number> {
+  const purgedIds = store.purgeExpiredTrash();
+  if (purgedIds.length === 0) return 0;
+  const db = store.getDatabase();
+  for (const id of purgedIds) {
+    await deleteItemFromHF(db.config, id, s3Override);
+  }
+  return purgedIds.length;
 }
 
 export async function restoreBlobFromHF(store: VaultStore, dedupId: string): Promise<MediaItem> {
@@ -527,8 +641,10 @@ export async function indexThumbnailsFromHF(
   });
 
   const remoteEntries = await listHfBucketEntries(s3, bucket, db.config.hfPrefix);
-  const knownIds = new Set(store.getDatabase().items.map((i) => i.dedupId.toLowerCase()));
-  const unindexed = remoteEntries.filter((e) => !knownIds.has(e.dedupId));
+  const currentDb = store.getDatabase();
+  const knownIds = new Set(currentDb.items.map((i) => i.dedupId.toLowerCase()));
+  const deletedIds = new Set(Object.keys(currentDb.deletedDedupIds ?? {}).map((k) => k.toLowerCase()));
+  const unindexed = remoteEntries.filter((e) => !knownIds.has(e.dedupId) && !deletedIds.has(e.dedupId));
   const skippedExisting = remoteEntries.length - unindexed.length;
 
   setPullStatus(store, {
