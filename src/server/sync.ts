@@ -20,6 +20,7 @@ import {
   decryptMxdBuffer,
   encryptMxdBuffer,
   inspectMxdFileStream,
+  peekMxdBufferHeader,
 } from './crypto';
 import { VaultStore, writeBufferAtomic } from './store';
 import { mergeLedgerItems, toLedgerItem } from '../utils/vaultHelpers';
@@ -582,6 +583,23 @@ export async function indexThumbnailsFromHF(
               ext = inspected.ext;
               isVideo = inspected.isVideo;
               originalSizeBytes = inspected.originalSizeBytes;
+            }
+          } else if (masterKey) {
+            try {
+              const peekResp = (await s3.send(
+                new GetObjectCommand({ Bucket: bucket, Key: entry.blobKey, Range: 'bytes=0-95' })
+              )) as { Body?: unknown };
+              if (peekResp?.Body) {
+                const prefixBuf = await streamToBuffer(peekResp.Body);
+                const peeked = peekMxdBufferHeader(prefixBuf, masterKey);
+                if (peeked.mimeType !== 'application/octet-stream') {
+                  mimeType = peeked.mimeType;
+                  ext = peeked.ext;
+                  isVideo = peeked.isVideo;
+                }
+              }
+            } catch {
+              // Range peek optional; Phase 2 ensureBlobLocal also verifies & updates
             }
           }
 

@@ -15,6 +15,7 @@ import {
   deriveMasterKey,
   encryptMxdBuffer,
   inspectMxdFileStream,
+  peekMxdBufferHeader,
   sniffMediaHeader,
   verifyMasterKeyHex,
 } from './crypto';
@@ -206,6 +207,11 @@ test('inspectMxdFileStream sniffs JPEG and MP4 headers and rejects wrong key', a
     assert.equal(mp4Info.isVideo, true);
     assert.equal(mp4Info.originalSizeBytes, fakeMp4.length);
 
+    const mp4Peek = peekMxdBufferHeader(encryptMxdBuffer(fakeMp4, key).subarray(0, 96), key);
+    assert.equal(mp4Peek.mimeType, 'video/mp4');
+    assert.equal(mp4Peek.ext, 'mp4');
+    assert.equal(mp4Peek.isVideo, true);
+
     await assert.rejects(() => inspectMxdFileStream(jpegMxd, wrongKey));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -300,11 +306,12 @@ test('thumbnails-first indexing, singleflight ensureBlobLocal, and repeat sync p
     const thumbKey = buildHfThumbKey('maxxendata', dedupId);
 
     let blobGetCount = 0;
+    let rangePeekCount = 0;
     let thumbGetCount = 0;
 
     const mockS3: HfS3Like = {
       async send(cmd: unknown) {
-        const c = cmd as { constructor: { name: string }; input?: { Key?: string } };
+        const c = cmd as { constructor: { name: string }; input?: { Key?: string; Range?: string } };
         if (c.constructor.name === 'ListObjectsV2Command') {
           return {
             IsTruncated: false,
@@ -316,6 +323,10 @@ test('thumbnails-first indexing, singleflight ensureBlobLocal, and repeat sync p
         }
         if (c.constructor.name === 'GetObjectCommand') {
           if (c.input?.Key === blobKey) {
+            if (c.input.Range === 'bytes=0-95') {
+              rangePeekCount++;
+              return { Body: blobMxd.subarray(0, 96) };
+            }
             blobGetCount++;
             await new Promise((r) => setTimeout(r, 25));
             return { Body: blobMxd };
@@ -329,13 +340,18 @@ test('thumbnails-first indexing, singleflight ensureBlobLocal, and repeat sync p
       },
     };
 
-    // 1. Thumbnails-first index fetches ONLY the thumb (0 blob GETs)
+    // 1. Thumbnails-first index fetches ONLY the thumb + 96-byte Range header peek (0 full blob GETs)
+    // and immediately classifies MP4 videos accurately before full blobs download!
     const idx1 = await indexThumbnailsFromHF(store, mockS3);
     assert.equal(idx1.errors.length, 0);
     assert.equal(idx1.indexed, 1);
     assert.equal(thumbGetCount, 1);
+    assert.equal(rangePeekCount, 1);
     assert.equal(blobGetCount, 0);
     assert.equal(store.getDatabase().items[0].pcSynced, false);
+    assert.equal(store.getDatabase().items[0].isVideo, true);
+    assert.equal(store.getDatabase().items[0].mimeType, 'video/mp4');
+    assert.match(store.getDatabase().items[0].originalFilename, /^VID_[0-9a-f]{12}\.mp4$/);
 
     // 2. Concurrent singleflight ensureBlobLocal calls (3 callers at once) issue ONLY 1 S3 GET
     const concurrent = await Promise.all([

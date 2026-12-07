@@ -140,7 +140,9 @@ export async function ingestWebPlaintext(
 
   const blobFullPath = store.blobPathFor(dedupId);
   const thumbFullPath = store.thumbPathFor(dedupId);
-  const isVideo = options.mimeType.startsWith('video/');
+  const isVideo =
+    options.mimeType.startsWith('video/') ||
+    /\.(mp4|m4v|mov|webm|mkv|3gp)$/i.test(options.originalFilename);
 
   if (options.plaintextBuffer) {
     writeBufferAtomic(blobFullPath, encryptMxdBuffer(options.plaintextBuffer, masterKey));
@@ -291,7 +293,9 @@ export async function handleAndroidChunkUpload(
 
   const db = store.getDatabase();
   const existing = db.items.find((i) => i.dedupId === dedupId);
-  const isVideo = headers.mimeType.startsWith('video/');
+  const isVideo =
+    headers.mimeType.startsWith('video/') ||
+    /\.(mp4|m4v|mov|webm|mkv|3gp)$/i.test(headers.originalFilename);
 
   if (existing) {
     existing.pcSynced = true;

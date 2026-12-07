@@ -270,3 +270,26 @@ export async function inspectMxdFileStream(
     originalSizeBytes,
   };
 }
+
+/**
+ * Peeks the container header of an MXD1 payload from just its first ~96 bytes
+ * using AES-256-CTR (J0+1 = IV || 0x00000002), matching Android VaultCrypto.peekMxdHeaderFromBytes.
+ */
+export function peekMxdBufferHeader(
+  mxdPrefixBytes: Buffer,
+  masterKey: Buffer
+): SniffedMediaInfo {
+  const minLength = MXD_MAGIC.length + MXD_IV_BYTES + MXD_TAG_BYTES;
+  if (mxdPrefixBytes.length <= minLength || !mxdPrefixBytes.subarray(0, MXD_MAGIC.length).equals(MXD_MAGIC)) {
+    return { mimeType: 'application/octet-stream', ext: 'bin', isVideo: false };
+  }
+  const iv = mxdPrefixBytes.subarray(MXD_MAGIC.length, MXD_MAGIC.length + MXD_IV_BYTES);
+  const counterBlock = Buffer.alloc(16);
+  iv.copy(counterBlock, 0);
+  counterBlock.writeUInt32BE(2, 12);
+
+  const cipherSlice = mxdPrefixBytes.subarray(minLength, Math.min(mxdPrefixBytes.length, minLength + 64));
+  const decipher = crypto.createDecipheriv('aes-256-ctr', masterKey, counterBlock);
+  const plainPrefix = Buffer.concat([decipher.update(cipherSlice), decipher.final()]);
+  return sniffMediaHeader(plainPrefix);
+}
