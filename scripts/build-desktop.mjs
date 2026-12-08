@@ -2,6 +2,7 @@ import { execSync } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 
 const root = process.cwd();
 const versionCode = Number(process.env.APP_VERSION_CODE || 100);
@@ -32,6 +33,35 @@ function buildSinglePngIco(pngBuf) {
   return Buffer.concat([header, entry, pngBuf]);
 }
 
+function assertValidPng(buf, label) {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (buf.length < 33 || !buf.subarray(0, 8).equals(sig)) {
+    throw new Error(`${label} is not a valid PNG signature`);
+  }
+  let pos = 8;
+  let sawIend = false;
+  while (pos + 12 <= buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.subarray(pos + 4, pos + 8).toString('ascii');
+    if (pos + 12 + len > buf.length) {
+      throw new Error(`${label} truncated at chunk ${type}`);
+    }
+    const crcExpected = buf.readUInt32BE(pos + 8 + len);
+    const crcActual = zlib.crc32(buf.subarray(pos + 4, pos + 8 + len)) >>> 0;
+    if (crcActual !== crcExpected) {
+      throw new Error(`${label} corrupt CRC in ${type} chunk`);
+    }
+    if (type === 'IEND') {
+      sawIend = true;
+      break;
+    }
+    pos += 12 + len;
+  }
+  if (!sawIend) {
+    throw new Error(`${label} missing IEND chunk`);
+  }
+}
+
 // 1. Prepare crisp multi-size MAXXEN icon for Windows (.ico + .png)
 const buildDir = path.join(root, 'build');
 fs.mkdirSync(buildDir, { recursive: true });
@@ -40,21 +70,27 @@ const srcIconSvg = path.join(root, 'public', 'maxxen-icon.svg');
 const dstIconPng = path.join(buildDir, 'icon.png');
 const dstIconIco = path.join(buildDir, 'icon.ico');
 
-if (!fs.existsSync(srcIconPng) && fs.existsSync(srcIconSvg)) {
+if (fs.existsSync(srcIconSvg)) {
   const svgTxt = fs.readFileSync(srcIconSvg, 'utf8');
   const m = /data:image\/png;base64,([A-Za-z0-9+/=]+)/.exec(svgTxt);
   if (m) {
-    fs.writeFileSync(srcIconPng, Buffer.from(m[1], 'base64'));
+    const decoded = Buffer.from(m[1], 'base64');
+    assertValidPng(decoded, 'public/maxxen-icon.svg');
+    fs.writeFileSync(srcIconPng, decoded);
   }
+} else if (!fs.existsSync(srcIconPng)) {
+  throw new Error('Missing public/maxxen-icon.svg and public/maxxen-icon.png');
 }
 
 if (fs.existsSync(srcIconPng)) {
+  const rawPng = fs.readFileSync(srcIconPng);
+  assertValidPng(rawPng, 'public/maxxen-icon.png');
   fs.copyFileSync(srcIconPng, dstIconPng);
   let generatedMultiIco = false;
   for (const pyBin of ['python3', 'python', 'py']) {
     try {
       execSync(
-        `${pyBin} -c "from PIL import Image; img = Image.open(r'${srcIconPng}').convert('RGBA'); img.save(r'${dstIconIco}', format='ICO', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"`,
+        `${pyBin} -c "from PIL import Image; img = Image.open(r'${srcIconPng}').convert('RGBA'); img.save(r'${dstIconPng}'); img.save(r'${dstIconIco}', format='ICO', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"`,
         { stdio: 'ignore' }
       );
       if (fs.existsSync(dstIconIco) && fs.statSync(dstIconIco).size > 500) {
@@ -66,7 +102,7 @@ if (fs.existsSync(srcIconPng)) {
     }
   }
   if (!generatedMultiIco) {
-    fs.writeFileSync(dstIconIco, buildSinglePngIco(fs.readFileSync(srcIconPng)));
+    fs.writeFileSync(dstIconIco, buildSinglePngIco(rawPng));
   }
 }
 
