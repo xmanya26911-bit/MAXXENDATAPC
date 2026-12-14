@@ -55,15 +55,15 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
   }
 
   return (
-    <div className="min-h-screen bg-black text-zinc-100 flex flex-col">
+    <div className="min-h-screen vault-grid-backdrop text-zinc-100 flex flex-col">
       {health.environment === 'cloud-sandbox' && (
-        <div className="border-b border-white/15 bg-zinc-950 px-4 py-2 text-center text-xs text-zinc-300">
+        <div className="glass-header px-4 py-2 text-center text-xs text-zinc-300">
           Cloud Preview Mode — Export &amp; run <span className="font-mono font-medium text-white">start-windows.bat</span> on Windows for <span className="font-mono font-medium text-white">D:\MAXXENDATA</span>
         </div>
       )}
 
       <main className="flex-1 flex items-center justify-center px-6 py-12">
-        <div className="w-full max-w-md border border-white/15 bg-[#09090B] rounded-2xl p-8 shadow-2xl">
+        <div className="w-full max-w-md glass-card p-8">
           <div className="flex items-center gap-3.5 mb-6">
             <img
               src="/maxxen-icon.svg"
@@ -80,7 +80,7 @@ export function VaultAuthScreen({ health, onAuthenticated }: VaultAuthScreenProp
             </div>
           </div>
 
-          <div className="mb-6 rounded-xl border border-white/10 bg-black px-4 py-3 text-xs text-zinc-400 space-y-1">
+          <div className="mb-6 rounded-xl glass-well px-4 py-3 text-xs text-zinc-400 space-y-1">
             <div className="flex items-center justify-between gap-2">
               <span>Storage Root</span>
               <span className="font-mono text-zinc-200 truncate max-w-[230px]" title={health.vaultRoot}>

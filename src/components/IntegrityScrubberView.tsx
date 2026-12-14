@@ -75,7 +75,7 @@ export function IntegrityScrubberView({
       )}
 
       {!report ? (
-        <div className="rounded-2xl border border-white/15 bg-[#09090B] p-10 text-center">
+        <div className="glass-card p-10 text-center">
           <ShieldCheck className="w-10 h-10 text-white mx-auto mb-3" />
           <h3 className="text-base font-medium text-white mb-1">Ready to audit vault blobs</h3>
           <p className="text-xs text-zinc-400 max-w-md mx-auto">
@@ -85,25 +85,25 @@ export function IntegrityScrubberView({
       ) : (
         <div className="space-y-6">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <div className="rounded-xl border border-white/15 bg-[#09090B] p-4">
+            <div className="glass-card p-4">
               <p className="text-xs text-zinc-400">Blobs Scanned</p>
               <p className="text-2xl font-semibold text-white font-mono mt-1 tabular-nums">{report.totalChecked}</p>
             </div>
-            <div className="rounded-xl border border-white/15 bg-[#09090B] p-4">
+            <div className="glass-card p-4">
               <p className="text-xs text-zinc-400">Verified</p>
               <p className="text-2xl font-semibold text-white font-mono mt-1 tabular-nums">{report.verifiedCount}</p>
             </div>
-            <div className="rounded-xl border border-white/15 bg-[#09090B] p-4">
+            <div className="glass-card p-4">
               <p className="text-xs text-zinc-400">Corrupted</p>
               <p className="text-2xl font-semibold text-red-400 font-mono mt-1 tabular-nums">{report.corruptedCount}</p>
             </div>
-            <div className="rounded-xl border border-white/15 bg-[#09090B] p-4">
+            <div className="glass-card p-4">
               <p className="text-xs text-zinc-400">Missing</p>
               <p className="text-2xl font-semibold text-zinc-300 font-mono mt-1 tabular-nums">{report.missingCount}</p>
             </div>
           </div>
 
-          <div className="rounded-2xl border border-white/15 bg-[#09090B] overflow-hidden">
+          <div className="glass-card">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>

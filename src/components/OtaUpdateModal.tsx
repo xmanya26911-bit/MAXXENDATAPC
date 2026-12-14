@@ -22,7 +22,7 @@ export function OtaUpdateModal({ status, onDismiss, onInstall }: OtaUpdateModalP
       aria-labelledby="ota-update-title"
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-md rounded-2xl border border-white/20 bg-[#09090B] p-6 shadow-2xl space-y-4">
+      <div className="w-full max-w-md glass-card p-6 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <img

@@ -62,7 +62,7 @@ export function PairAndroidModal({ onClose }: PairAndroidModalProps) {
       aria-label="Pair Android App (QR Code)"
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-xl rounded-2xl border border-[#27272A] bg-[#121216] overflow-hidden">
+      <div className="w-full max-w-xl glass-card">
         <div className="flex items-center justify-between px-6 py-4 border-b border-[#27272A]">
           <div className="flex items-center gap-2.5">
             <QrCode className="w-5 h-5 text-white" />

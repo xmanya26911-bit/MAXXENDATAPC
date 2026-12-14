@@ -38,7 +38,7 @@ export function MemoriesSection({
   }
 
   return (
-    <section className="rounded-2xl border border-white/15 bg-gradient-to-br from-[#0e0e11] via-[#09090b] to-black p-5 space-y-4">
+    <section className="glass-card p-5 space-y-4">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">

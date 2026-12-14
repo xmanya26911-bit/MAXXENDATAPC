@@ -74,7 +74,7 @@ export function TrashView({ items, onRestore, onPurgePermanent, onEmptyTrash }: 
       </div>
 
       {items.length === 0 ? (
-        <div className="rounded-2xl border border-[#27272A] bg-[#121216] p-12 text-center">
+        <div className="glass-card p-12 text-center">
           <Trash2 className="w-9 h-9 text-zinc-500 mx-auto mb-3" />
           <h3 className="text-base font-medium text-white">Trash is empty</h3>
           <p className="text-xs text-zinc-400 mt-1">
@@ -88,7 +88,7 @@ export function TrashView({ items, onRestore, onPurgePermanent, onEmptyTrash }: 
             return (
               <div
                 key={item.dedupId}
-                className="rounded-xl border border-[#27272A] bg-[#121216] overflow-hidden flex flex-col"
+                className="glass-card flex flex-col"
               >
                 <div className="relative aspect-[16/10] bg-[#09090B]">
                   <img

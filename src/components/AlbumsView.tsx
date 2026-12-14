@@ -21,7 +21,7 @@ export function AlbumsView({ albums, items, onOpenAlbum }: AlbumsViewProps) {
       </div>
 
       {albums.length === 0 ? (
-        <div className="rounded-2xl border border-[#27272A] bg-[#121216] p-12 text-center">
+        <div className="glass-card p-12 text-center">
           <Folder className="w-9 h-9 text-zinc-500 mx-auto mb-3" />
           <p className="text-sm text-zinc-400">
             No albums created yet. Open any photo or video in the lightbox to assign or create an album.
@@ -37,7 +37,7 @@ export function AlbumsView({ albums, items, onOpenAlbum }: AlbumsViewProps) {
                 key={album}
                 type="button"
                 onClick={() => onOpenAlbum(album)}
-                className="group text-left rounded-2xl border border-white/15 bg-[#09090B] overflow-hidden hover:border-white/50 transition-colors cursor-pointer"
+                className="group text-left glass-card hover:border-white/55 transition-colors cursor-pointer"
               >
                 <div className="relative aspect-[16/10] bg-[#09090B] overflow-hidden">
                   {cover ? (
