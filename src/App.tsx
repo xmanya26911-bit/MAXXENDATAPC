@@ -543,7 +543,7 @@ export default function App() {
 
   if (loadingAuth || !health) {
     return (
-      <div className="min-h-screen bg-black text-zinc-400 flex items-center justify-center text-sm">
+      <div className="min-h-screen vault-grid-backdrop text-zinc-400 flex items-center justify-center text-sm">
         Initializing MAXXENDATA PC Vault…
       </div>
     );
@@ -569,7 +569,7 @@ export default function App() {
 
   return (
     <div
-      className="min-h-screen bg-black text-[#F4F4F5] flex flex-col"
+      className="min-h-screen vault-grid-backdrop text-[#F4F4F5] flex flex-col"
       onDragOver={(e) => {
         e.preventDefault();
         setIsDragging(true);
@@ -606,7 +606,7 @@ export default function App() {
         </div>
       )}
 
-      <header className="sticky top-0 z-30 border-b border-white/10 bg-black/95 backdrop-blur-md">
+      <header className="sticky top-0 z-30 glass-header">
         <div className="max-w-[1440px] mx-auto px-6 py-3.5 flex items-center justify-between gap-8">
           <button
             type="button"
@@ -682,7 +682,7 @@ export default function App() {
         </div>
       </header>
 
-      <div className="border-b border-white/10 bg-[#09090B]">
+      <div className="border-b border-white/15 bg-white/[0.03] backdrop-blur-sm">
         <div className="max-w-[1440px] mx-auto px-6 py-3 flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-4 text-xs">
             <span className="font-medium text-zinc-300">Vault Health</span>
@@ -769,7 +769,7 @@ export default function App() {
         )}
 
         {hfSyncStatus?.running && (
-          <div className="mb-6 rounded-xl border border-white/20 bg-[#09090B] px-4 py-3 text-xs">
+          <div className="mb-6 glass-card px-4 py-3 text-xs">
             <div className="flex items-center justify-between mb-1.5 gap-4">
               <span className="font-medium text-white truncate">
                 {hfSyncStatus.message}
@@ -814,7 +814,7 @@ export default function App() {
         )}
 
         {uploadProgress && (
-          <div className="mb-6 rounded-xl border border-white/25 bg-[#09090B] px-4 py-3 text-xs">
+          <div className="mb-6 glass-card px-4 py-3 text-xs">
             <div className="flex items-center justify-between mb-1.5">
               <span className="font-medium text-white">
                 Encrypting &amp; uploading {uploadProgress.filename}…
@@ -973,7 +973,7 @@ export default function App() {
 
       {isDragging && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm border-2 border-dashed border-white flex items-center justify-center pointer-events-none">
-          <div className="rounded-2xl bg-[#09090B] border border-white/30 px-8 py-6 text-center">
+          <div className="glass-card px-8 py-6 text-center">
             <Upload className="w-8 h-8 text-white mx-auto mb-2" />
             <p className="text-base font-semibold text-white">Drop photos or videos to encrypt</p>
             <p className="text-xs text-zinc-400 mt-1">
