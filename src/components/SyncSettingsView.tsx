@@ -173,7 +173,7 @@ export function SyncSettingsView({
         </div>
       )}
 
-      <section className="rounded-2xl border border-white/15 bg-[#09090B] p-6 space-y-4">
+      <section className="glass-card p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <HardDrive className="w-5 h-5 text-white mt-0.5 shrink-0" />
@@ -206,7 +206,7 @@ export function SyncSettingsView({
       </section>
 
       <form onSubmit={handleSave} className="space-y-6">
-        <section className="rounded-2xl border border-white/15 bg-[#09090B] p-6 space-y-3">
+        <section className="glass-card p-6 space-y-3">
           <div className="flex items-center gap-2.5">
             <Shield className="w-5 h-5 text-white" />
             <h3 className="text-base font-semibold text-white">
@@ -249,7 +249,7 @@ export function SyncSettingsView({
 
         <div>
           {/* Layer 3: Hugging Face Storage Bucket (S3) */}
-          <section className="rounded-2xl border border-white/15 bg-[#09090B] p-6 space-y-4">
+          <section className="glass-card p-6 space-y-4">
             <div className="flex items-center gap-2.5">
               <Cloud className="w-5 h-5 text-white" />
               <h3 className="text-base font-semibold text-white">
@@ -367,7 +367,7 @@ export function SyncSettingsView({
         </div>
 
         {/* AI Studio Engine (Nemotron Omni Vision & Memories Director) */}
-        <section className="rounded-2xl border border-white/15 bg-[#09090B] p-6 space-y-4">
+        <section className="glass-card p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <Sparkles className="w-5 h-5 text-white" />
@@ -448,7 +448,7 @@ export function SyncSettingsView({
         </section>
 
         {/* PC App Auto-Updates (Vercel OTA) */}
-        <section className="rounded-2xl border border-white/15 bg-[#09090B] p-6 space-y-4">
+        <section className="glass-card p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <RefreshCw className="w-5 h-5 text-white" />

@@ -125,7 +125,7 @@ export function GalleryTimeline({
 
   if (groups.length === 0) {
     return (
-      <div className="border border-[#27272A] bg-[#121216] rounded-2xl p-12 text-center max-w-xl mx-auto my-12">
+      <div className="glass-card p-12 text-center max-w-xl mx-auto my-12">
         <div className="w-12 h-12 rounded-xl bg-[#1A1A20] border border-[#27272A] flex items-center justify-center mx-auto mb-4 text-zinc-400">
           <ImageIcon className="w-6 h-6" />
         </div>
@@ -170,7 +170,7 @@ export function GalleryTimeline({
   return (
     <div className="space-y-8">
       {onDeleteBatch && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/15 bg-[#09090B] px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 glass-card px-4 py-2.5 text-xs">
           {!selectionMode ? (
             <>
               <span className="text-zinc-400">
@@ -273,8 +273,8 @@ export function GalleryTimeline({
               return (
               <article
                 key={item.dedupId}
-                className={`group relative rounded-xl border overflow-hidden flex flex-col bg-[#09090B] transition-colors ${
-                  isSelected ? 'border-white ring-2 ring-white/40' : 'border-white/15'
+                className={`group relative glass-card flex flex-col transition-colors ${
+                  isSelected ? 'border-white ring-2 ring-white/40' : ''
                 }`}
               >
                 <div className="relative aspect-[4/3] bg-black overflow-hidden">
