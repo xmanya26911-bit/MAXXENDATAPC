@@ -479,7 +479,7 @@ export class VaultStore {
   }
 
   /**
-   * Idempotently purges one or more dedupIds from D:\\MAXXENDATA storage & vault.json
+   * Idempotently purges one or more dedupIds from D:\MAXXENDATA storage & vault.json
    * and records tombstones so phones & HF sync never resurrect deleted items.
    */
   public purgeDedupIdsLocally(dedupIds: string[]): string[] {
