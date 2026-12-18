@@ -9,7 +9,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { mediaStreamUrl, runAiTagging } from '../api/vaultClient';
+import { exportMediaOriginal, mediaStreamUrl, runAiTagging } from '../api/vaultClient';
 import type { EnvironmentMode, MediaItem } from '../types/vault';
 import { formatBytes } from '../utils/vaultHelpers';
 import { ShieldBadgeRow } from './ShieldBadgeRow';
@@ -44,6 +44,10 @@ export function MediaLightbox({
   const [trashing, setTrashing] = useState(false);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const [deletingAll, setDeletingAll] = useState(false);
+  const [downloadOpen, setDownloadOpen] = useState(false);
+  const [downloadPassphrase, setDownloadPassphrase] = useState('');
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -107,6 +111,33 @@ export function MediaLightbox({
     } finally {
       setDeletingAll(false);
       setConfirmDeleteAll(false);
+    }
+  }
+
+  async function handleDownloadOriginal(e: React.FormEvent) {
+    e.preventDefault();
+    if (!downloadPassphrase) {
+      setDownloadError('Enter your Master Passphrase to download.');
+      return;
+    }
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      const { blob, filename } = await exportMediaOriginal(item.dedupId, downloadPassphrase);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      setDownloadOpen(false);
+      setDownloadPassphrase('');
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : 'Download failed.');
+    } finally {
+      setDownloading(false);
     }
   }
 
@@ -182,14 +213,17 @@ export function MediaLightbox({
                 <span>{item.favorite ? 'Favorited' : 'Favorite'}</span>
               </button>
 
-              <a
-                href={mediaStreamUrl(item.dedupId, true)}
-                download={item.originalFilename}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#141418] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-[#1f1f25] transition-colors"
+              <button
+                type="button"
+                onClick={() => {
+                  setDownloadOpen((v) => !v);
+                  setDownloadError(null);
+                }}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#141418] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-[#1f1f25] transition-colors cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Download</span>
-              </a>
+              </button>
 
               <button
                 type="button"
@@ -202,6 +236,49 @@ export function MediaLightbox({
                 <span>Trash</span>
               </button>
             </div>
+
+            {downloadOpen && (
+              <form
+                onSubmit={handleDownloadOriginal}
+                className="rounded-xl border border-white/20 bg-black/60 p-3 space-y-2 text-xs"
+              >
+                <p className="text-zinc-200 font-medium">Download decrypted original file</p>
+                <p className="text-zinc-400">
+                  Saves a normal, unencrypted copy of {item.originalFilename}. Enter your Master Passphrase to confirm.
+                </p>
+                <input
+                  type="password"
+                  value={downloadPassphrase}
+                  onChange={(e) => setDownloadPassphrase(e.target.value)}
+                  placeholder="Master Passphrase"
+                  aria-label="Master Passphrase for download"
+                  autoFocus
+                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-white focus:outline-none"
+                />
+                {downloadError && <p className="text-red-300">{downloadError}</p>}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={downloading}
+                    className="flex-1 rounded-lg bg-white px-3 py-1.5 font-semibold text-black hover:bg-zinc-200 disabled:opacity-50 cursor-pointer"
+                  >
+                    {downloading ? 'Decrypting & saving…' : 'Decrypt & Download'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloading}
+                    onClick={() => {
+                      setDownloadOpen(false);
+                      setDownloadPassphrase('');
+                      setDownloadError(null);
+                    }}
+                    className="rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-1.5 font-medium text-zinc-200 hover:bg-[#22222A] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
 
             {!confirmDeleteAll ? (
               <button
@@ -216,7 +293,7 @@ export function MediaLightbox({
             ) : (
               <div className="rounded-xl border border-red-500/40 bg-red-950/35 p-3 space-y-2 text-xs">
                 <p className="text-red-200 font-medium">
-                  Permanently delete from PC D:\, Hugging Face Bucket &amp; Phone on sync?
+                  Permanently delete from PC D:\\, Hugging Face Bucket &amp; Phone on sync?
                 </p>
                 <div className="flex items-center gap-2">
                   <button
@@ -231,7 +308,7 @@ export function MediaLightbox({
                     type="button"
                     disabled={deletingAll}
                     onClick={() => setConfirmDeleteAll(false)}
-                    className="rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-1.5 font-medium text-zinc-200 hover:bg-[#22222A] cursor-pointer"
+                    className="rounded-lg border-[#27272A] bg-[#1A1A20] px-3 py-1.5 font-medium text-zinc-200 hover:bg-[#22222A] cursor-pointer"
                   >
                     Cancel
                   </button>
