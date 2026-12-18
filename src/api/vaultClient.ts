@@ -60,6 +60,45 @@ export function mediaStreamUrl(dedupId: string, download = false): string {
   return `/api/media/${encodeURIComponent(dedupId)}/stream${qs ? `?${qs}` : ''}`;
 }
 
+/**
+ * Downloads a normal, decrypted copy of a vault item after re-verifying the
+ * Master Passphrase on the server. Returns the plaintext file as a Blob.
+ */
+export async function exportMediaOriginal(
+  dedupId: string,
+  passphrase: string
+): Promise<{ blob: Blob; filename: string; mimeType: string }> {
+  const headers = new Headers();
+  if (inMemorySessionToken) {
+    headers.set('Authorization', `Bearer ${inMemorySessionToken}`);
+  }
+  headers.set('Content-Type', 'application/json');
+
+  const res = await fetch(`/api/media/${encodeURIComponent(dedupId)}/export`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ passphrase }),
+  });
+
+  if (!res.ok) {
+    let message = `Download failed (${res.status})`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data.error) message = data.error;
+    } catch {
+      // non-JSON error body
+    }
+    throw new Error(message);
+  }
+
+  const disposition = res.headers.get('Content-Disposition') ?? '';
+  const filenameMatch = /filename="([^"]+)"/.exec(disposition);
+  const filename = filenameMatch ? filenameMatch[1] : `maxxendata-${dedupId.slice(0, 8)}`;
+  const mimeType = res.headers.get('Content-Type') || 'application/octet-stream';
+
+  return { blob: await res.blob(), filename, mimeType };
+}
+
 export async function fetchAuthStatus(): Promise<VaultHealth> {
   return apiFetch<VaultHealth>('/api/auth/status');
 }
