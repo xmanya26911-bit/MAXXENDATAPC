@@ -862,6 +862,58 @@ app.get('/api/media/:dedupId/stream', requireBrowserUnlocked, async (req: Reques
   }
 });
 
+/**
+ * Downloads a normal, decrypted copy of a media item. Requires the Master
+ * Passphrase again even when the browser session is already unlocked.
+ */
+app.post('/api/media/:dedupId/export', requireBrowserUnlocked, async (req: Request, res: Response) => {
+  try {
+    const { passphrase } = req.body ?? {};
+    if (typeof passphrase !== 'string' || !passphrase) {
+      res.status(400).json({ error: 'Master Passphrase is required to download.' });
+      return;
+    }
+    if (!store.verifyPassphrase(passphrase)) {
+      res.status(401).json({ error: 'Incorrect Master Passphrase.' });
+      return;
+    }
+
+    const masterKey = store.getMasterKey();
+    const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
+    const db = store.getDatabase();
+    let item = db.items.find((i) => i.dedupId === dedupId);
+    if (!item) {
+      res.status(404).json({ error: 'Media item not found.' });
+      return;
+    }
+
+    const blobFull = store.blobPathFor(dedupId);
+    if (!fs.existsSync(blobFull)) {
+      if (item.hfSynced) {
+        const ensured = await ensureBlobLocal(store, dedupId);
+        item = ensured.item;
+      } else {
+        res.status(404).json({ error: 'Encrypted blob missing on disk.' });
+        return;
+      }
+    }
+
+    const encrypted = fs.readFileSync(blobFull);
+    const plaintext = decryptMxdBuffer(encrypted, masterKey);
+
+    const safeName = item.originalFilename.replace(/["\r\n]/g, '_');
+    res.setHeader('Content-Type', item.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    res.setHeader('Content-Length', plaintext.length);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(plaintext);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to decrypt media for download.',
+    });
+  }
+});
+
 app.patch('/api/media/:dedupId', requireBrowserUnlocked, (req: Request, res: Response) => {
   try {
     const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
