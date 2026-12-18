@@ -33,7 +33,7 @@ import {
   type HfS3Like,
 } from './sync';
 
-test('resolveVaultRootDir enforces D:\\\\MAXXENDATA on Windows and sandbox on Linux', () => {
+test('resolveVaultRootDir enforces D:\\MAXXENDATA on Windows and sandbox on Linux', () => {
   const winD = resolveVaultRootDir(undefined, 'win32', true, 'C:\\app');
   assert.equal(winD.rootDir, 'D:\\MAXXENDATA');
   assert.equal(winD.environment, 'windows-d');
@@ -352,7 +352,7 @@ test('thumbnails-first indexing, singleflight ensureBlobLocal, and repeat sync p
     assert.equal(store.getDatabase().items[0].pcSynced, false);
     assert.equal(store.getDatabase().items[0].isVideo, true);
     assert.equal(store.getDatabase().items[0].mimeType, 'video/mp4');
-    assert.match(store.getDatabase().items[0].originalFilename, /^VID_[0-9a-f]{12}\\.mp4$/);
+    assert.match(store.getDatabase().items[0].originalFilename, /^VID_[0-9a-f]{12}\.mp4$/);
 
     // 2. Concurrent singleflight ensureBlobLocal calls (3 callers at once) issue ONLY 1 S3 GET
     const concurrent = await Promise.all([
