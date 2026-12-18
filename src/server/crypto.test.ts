@@ -33,7 +33,7 @@ import {
   type HfS3Like,
 } from './sync';
 
-test('resolveVaultRootDir enforces D:\\MAXXENDATA on Windows and sandbox on Linux', () => {
+test('resolveVaultRootDir enforces D:\\\\MAXXENDATA on Windows and sandbox on Linux', () => {
   const winD = resolveVaultRootDir(undefined, 'win32', true, 'C:\\app');
   assert.equal(winD.rootDir, 'D:\\MAXXENDATA');
   assert.equal(winD.environment, 'windows-d');
@@ -352,7 +352,7 @@ test('thumbnails-first indexing, singleflight ensureBlobLocal, and repeat sync p
     assert.equal(store.getDatabase().items[0].pcSynced, false);
     assert.equal(store.getDatabase().items[0].isVideo, true);
     assert.equal(store.getDatabase().items[0].mimeType, 'video/mp4');
-    assert.match(store.getDatabase().items[0].originalFilename, /^VID_[0-9a-f]{12}\.mp4$/);
+    assert.match(store.getDatabase().items[0].originalFilename, /^VID_[0-9a-f]{12}\\.mp4$/);
 
     // 2. Concurrent singleflight ensureBlobLocal calls (3 callers at once) issue ONLY 1 S3 GET
     const concurrent = await Promise.all([
@@ -444,6 +444,25 @@ test('deleteMediaEverywhereFromPC deletes PC files, HF S3 blob/thumb, and preven
     const pullAfterDelete = await indexThumbnailsFromHF(store, mockS3);
     assert.equal(pullAfterDelete.indexed, 0);
     assert.equal(store.getDatabase().items.length, 0);
+  } finally {
+    fs.rmSync(tmpVault, { recursive: true, force: true });
+  }
+});
+
+test('verifyPassphrase re-checks the Master Passphrase without replacing the active master key', () => {
+  const tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), 'maxxendata-verify-'));
+  try {
+    const store = new VaultStore(tmpVault);
+    store.setupVault('download-gate-pass');
+    const activeKeyBefore = Buffer.from(store.getMasterKey());
+
+    assert.equal(store.verifyPassphrase('download-gate-pass'), true);
+    assert.equal(store.verifyPassphrase('wrong-passphrase'), false);
+    assert.equal(store.verifyPassphrase(''), false);
+
+    // Active session key must remain untouched by verification attempts
+    assert.equal(store.getMasterKey().equals(activeKeyBefore), true);
+    assert.equal(store.isUnlocked(), true);
   } finally {
     fs.rmSync(tmpVault, { recursive: true, force: true });
   }
