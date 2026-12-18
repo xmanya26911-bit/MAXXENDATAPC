@@ -289,6 +289,24 @@ export class VaultStore {
     return { sessionToken };
   }
 
+  /**
+   * Re-verifies the Master Passphrase against the stored key verifier without
+   * replacing the active in-memory master key (used to gate file downloads).
+   */
+  public verifyPassphrase(passphrase: string): boolean {
+    if (!passphrase || passphrase.length < 4) return false;
+    const meta = this.getKeyMeta();
+    if (!meta) {
+      throw new Error('Vault not initialized. Create a Master Passphrase first.');
+    }
+    const candidate = deriveMasterKey(passphrase, meta.saltHex, meta.pbkdf2Iterations);
+    try {
+      return verifyMasterKeyHex(candidate, meta.keyVerifierHex);
+    } finally {
+      candidate.fill(0);
+    }
+  }
+
   public lock(): void {
     if (this.masterKey) {
       this.masterKey.fill(0);
@@ -461,7 +479,7 @@ export class VaultStore {
   }
 
   /**
-   * Idempotently purges one or more dedupIds from D:\MAXXENDATA storage & vault.json
+   * Idempotently purges one or more dedupIds from D:\\MAXXENDATA storage & vault.json
    * and records tombstones so phones & HF sync never resurrect deleted items.
    */
   public purgeDedupIdsLocally(dedupIds: string[]): string[] {
