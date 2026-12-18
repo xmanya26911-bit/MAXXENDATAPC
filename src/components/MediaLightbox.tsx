@@ -293,7 +293,7 @@ export function MediaLightbox({
             ) : (
               <div className="rounded-xl border border-red-500/40 bg-red-950/35 p-3 space-y-2 text-xs">
                 <p className="text-red-200 font-medium">
-                  Permanently delete from PC D:\\, Hugging Face Bucket &amp; Phone on sync?
+                  Permanently delete from PC D:\, Hugging Face Bucket &amp; Phone on sync?
                 </p>
                 <div className="flex items-center gap-2">
                   <button
