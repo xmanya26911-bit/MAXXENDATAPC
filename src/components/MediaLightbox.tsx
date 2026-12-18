@@ -308,7 +308,7 @@ export function MediaLightbox({
                     type="button"
                     disabled={deletingAll}
                     onClick={() => setConfirmDeleteAll(false)}
-                    className="rounded-lg border-[#27272A] bg-[#1A1A20] px-3 py-1.5 font-medium text-zinc-200 hover:bg-[#22222A] cursor-pointer"
+                    className="rounded-lg border border-[#27272A] bg-[#1A1A20] px-3 py-1.5 font-medium text-zinc-200 hover:bg-[#22222A] cursor-pointer"
                   >
                     Cancel
                   </button>
