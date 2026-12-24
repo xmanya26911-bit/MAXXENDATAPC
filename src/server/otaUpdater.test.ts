@@ -5,6 +5,7 @@ import {
   DEFAULT_PC_OTA_SERVER_URL,
   isNewerPcRelease,
   normalizeOtaBaseUrl,
+  resolveOtaConfigFromVault,
   sanitizeOtaFeedOrigin,
 } from './otaUpdater';
 
@@ -32,4 +33,18 @@ test('buildWindowsSelfReplaceScript waits for pid, swaps target exe, and relaunc
   assert.ok(script.includes('MAXXENDATA-update-105.exe'));
   assert.ok(script.includes('copy /Y "%SRC%" "%DST%"'));
   assert.ok(script.includes('start "" "%DST%"'));
+});
+
+test('resolveOtaConfigFromVault disables Windows auto-check in cloud/Render mode', () => {
+  const prev = process.env.MAXXENDATA_CLOUD_MODE;
+  try {
+    process.env.MAXXENDATA_CLOUD_MODE = '1';
+    assert.equal(resolveOtaConfigFromVault({ autoCheckUpdates: true }).autoCheckUpdates, false);
+    process.env.MAXXENDATA_CLOUD_MODE = '0';
+    assert.equal(resolveOtaConfigFromVault({ autoCheckUpdates: true }).autoCheckUpdates, true);
+    assert.equal(resolveOtaConfigFromVault({ autoCheckUpdates: false }).autoCheckUpdates, false);
+  } finally {
+    if (prev === undefined) delete process.env.MAXXENDATA_CLOUD_MODE;
+    else process.env.MAXXENDATA_CLOUD_MODE = prev;
+  }
 });

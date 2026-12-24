@@ -25,6 +25,15 @@ export function loadCurrentPcBuildMeta(): PcBuildMeta {
   let versionCode = DEFAULT_PC_VERSION_CODE;
   let versionName = DEFAULT_PC_VERSION_NAME;
 
+  const envCode = Number(process.env.APP_VERSION_CODE);
+  const envName = process.env.APP_VERSION_NAME?.trim();
+  if (Number.isFinite(envCode) && envCode > 0) {
+    versionCode = envCode;
+  }
+  if (envName) {
+    versionName = envName;
+  }
+
   const metaCandidates = [
     resolveAppAssetPath('dist-server', 'build-meta.json'),
     resolveAppAssetPath('build-meta.json'),
@@ -92,10 +101,11 @@ export function resolveOtaConfigFromVault(config?: Partial<VaultConfig> | null):
   otaAccessKey: string;
   autoCheckUpdates: boolean;
 } {
+  const isCloudMode = process.env.MAXXENDATA_CLOUD_MODE === '1';
   return {
     otaServerUrl: normalizeOtaBaseUrl(config?.otaServerUrl || DEFAULT_PC_OTA_SERVER_URL),
     otaAccessKey: (config?.otaAccessKey || '').trim(),
-    autoCheckUpdates: config?.autoCheckUpdates !== false,
+    autoCheckUpdates: isCloudMode ? false : config?.autoCheckUpdates !== false,
   };
 }
 
