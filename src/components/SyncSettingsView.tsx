@@ -12,13 +12,16 @@ import {
 } from 'lucide-react';
 import {
   checkPcOtaUpdate,
+  fetchEdgeSyncStatus,
   fetchOtaStatus,
   fetchSettings,
   restoreFromHF,
   saveOtaConfig,
   saveSettings,
   syncPendingToHF,
+  syncWithEdgeD1,
   testAiConnection,
+  type EdgeSyncStatus,
 } from '../api/vaultClient';
 import type { PcOtaStatusResponse, VaultHealth } from '../types/vault';
 
@@ -62,6 +65,12 @@ export function SyncSettingsView({
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(true);
   const [otaStatus, setOtaStatus] = useState<PcOtaStatusResponse | null>(null);
 
+  const [edgeServerUrl, setEdgeServerUrl] = useState('https://maxxendata-edge.maxxen-brain.workers.dev');
+  const [edgeToken, setEdgeToken] = useState('');
+  const [hasEdgeToken, setHasEdgeToken] = useState(false);
+  const [renderBackupUrl, setRenderBackupUrl] = useState('');
+  const [edgeStatus, setEdgeStatus] = useState<EdgeSyncStatus | null>(null);
+
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -83,9 +92,13 @@ export function SyncSettingsView({
         setOtaServerUrl(res.config.otaServerUrl || 'https://maxxendata-ota.vercel.app');
         setHasOtaAccessKey(Boolean(res.config.hasOtaAccessKey));
         setAutoCheckUpdates(res.config.autoCheckUpdates !== false);
+        setEdgeServerUrl(res.config.edgeServerUrl || 'https://maxxendata-edge.maxxen-brain.workers.dev');
+        setHasEdgeToken(Boolean(res.config.hasEdgeToken));
+        setRenderBackupUrl(res.config.renderBackupUrl || '');
       })
       .catch(() => {});
     fetchOtaStatus().then(setOtaStatus).catch(() => {});
+    fetchEdgeSyncStatus().then((r) => setEdgeStatus(r.status)).catch(() => {});
   }, []);
 
   async function handleSave(e: React.FormEvent) {
@@ -113,6 +126,9 @@ export function SyncSettingsView({
         otaServerUrl,
         ...(otaAccessKey ? { otaAccessKey } : {}),
         autoCheckUpdates,
+        edgeServerUrl,
+        ...(edgeToken ? { edgeToken } : {}),
+        renderBackupUrl,
       });
       onHealthUpdate(res.health);
       if (hfSecretKey) {
@@ -127,6 +143,11 @@ export function SyncSettingsView({
         setHasOtaAccessKey(true);
         setOtaAccessKey('');
       }
+      if (edgeToken) {
+        setHasEdgeToken(true);
+        setEdgeToken('');
+      }
+      fetchEdgeSyncStatus().then((r) => setEdgeStatus(r.status)).catch(() => {});
       setFeedback({ type: 'ok', text: 'Sync, security, AI Studio & OTA settings saved to vault database.' });
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Failed to save settings.' });
@@ -443,6 +464,95 @@ export function SyncSettingsView({
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>{busyAction === 'ai-test' ? 'Testing…' : 'Test AI Connection'}</span>
+            </button>
+          </div>
+        </section>
+
+        {/* Cloudflare Edge D1 & Render Backup (5-min Keep-Alive) */}
+        <section className="glass-card p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Cloud className="w-5 h-5 text-white" />
+              <div>
+                <h3 className="text-base font-semibold text-white">
+                  Cloudflare Edge D1 &amp; Render Backup (Auto-Sync + 5m Keep-Alive)
+                </h3>
+                <p className="text-xs text-zinc-400">
+                  Auto-syncs encrypted metadata (zero-knowledge) to D1 and pings your Render backup every 5 min via Cloudflare Cron.
+                </p>
+              </div>
+            </div>
+            <span className="rounded-md border border-white/20 bg-black px-2 py-0.5 text-[11px] font-mono text-zinc-200">
+              {edgeStatus?.enabled ? 'AUTO-SYNC ON' : 'TOKEN NEEDED'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="edge-url" className="block text-xs text-zinc-400 mb-1">
+                Cloudflare Edge D1 URL
+              </label>
+              <input
+                id="edge-url"
+                type="url"
+                value={edgeServerUrl}
+                onChange={(e) => setEdgeServerUrl(e.target.value)}
+                placeholder="https://maxxendata-edge.maxxen-brain.workers.dev"
+                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="edge-token" className="block text-xs text-zinc-400 mb-1">
+                Edge Companion Token {hasEdgeToken ? '(saved — enter new to replace)' : ''}
+              </label>
+              <input
+                id="edge-token"
+                type="password"
+                value={edgeToken}
+                onChange={(e) => setEdgeToken(e.target.value)}
+                placeholder={hasEdgeToken ? '••••••••••••••••' : 'Paste COMPANION_TOKEN from Cloudflare'}
+                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="render-backup-url" className="block text-xs text-zinc-400 mb-1">
+              Render Backup Server URL (optional — kept warm every 5 min by Cloudflare Cron)
+            </label>
+            <input
+              id="render-backup-url"
+              type="url"
+              value={renderBackupUrl}
+              onChange={(e) => setRenderBackupUrl(e.target.value)}
+              placeholder="https://maxxendata-backup.onrender.com"
+              className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className="text-xs font-mono text-zinc-400">
+              {edgeStatus?.lastError
+                ? `Last error: ${edgeStatus.lastError}`
+                : edgeStatus?.lastSyncAt
+                  ? `Last sync: ${new Date(edgeStatus.lastSyncAt).toLocaleTimeString()} (↑${edgeStatus.lastPushedCount} ↓${edgeStatus.lastPulledCount})`
+                  : 'No sync yet — save token & click Sync Now'}
+            </span>
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={() =>
+                runAction('edge-sync', async () => {
+                  const res = await syncWithEdgeD1();
+                  setEdgeStatus(res.status);
+                  if (res.status.lastError) throw new Error(res.status.lastError);
+                  return `Edge D1 synced: ${res.status.lastPushedCount} pushed, ${res.status.lastPulledCount} pulled.`;
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-4 py-2 text-xs font-medium text-white hover:bg-white/20 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'edge-sync' ? 'animate-spin' : ''}`} />
+              <span>{busyAction === 'edge-sync' ? 'Syncing D1…' : 'Sync with Edge D1 Now'}</span>
             </button>
           </div>
         </section>

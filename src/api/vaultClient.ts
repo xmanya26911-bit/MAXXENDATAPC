@@ -339,6 +339,9 @@ export interface SanitizedSettingsResponse {
     otaServerUrl?: string;
     hasOtaAccessKey?: boolean;
     autoCheckUpdates?: boolean;
+    edgeServerUrl?: string;
+    hasEdgeToken?: boolean;
+    renderBackupUrl?: string;
   };
   pairingPayload: VaultPairingPayload;
 }
@@ -368,6 +371,9 @@ export async function saveSettings(payload: {
   otaServerUrl?: string;
   otaAccessKey?: string;
   autoCheckUpdates?: boolean;
+  edgeServerUrl?: string;
+  edgeToken?: string;
+  renderBackupUrl?: string;
 }): Promise<{ ok: boolean; health: VaultHealth }> {
   return apiFetch('/api/settings', {
     method: 'PUT',
@@ -423,6 +429,25 @@ export async function restoreFromHF(): Promise<{
   health: VaultHealth;
 }> {
   return apiFetch('/api/sync/hf/restore', { method: 'POST' });
+}
+
+export interface EdgeSyncStatus {
+  enabled: boolean;
+  edgeUrl: string;
+  renderBackupUrl: string;
+  syncing: boolean;
+  lastSyncAt: number;
+  lastPushedCount: number;
+  lastPulledCount: number;
+  lastError: string;
+}
+
+export async function fetchEdgeSyncStatus(): Promise<{ status: EdgeSyncStatus; health: VaultHealth }> {
+  return apiFetch('/api/sync/edge/status');
+}
+
+export async function syncWithEdgeD1(): Promise<{ ok: boolean; status: EdgeSyncStatus; health: VaultHealth }> {
+  return apiFetch('/api/sync/edge', { method: 'POST' });
 }
 
 export async function pushGitHubLedger(): Promise<{
