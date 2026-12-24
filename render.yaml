@@ -1,0 +1,28 @@
+# Render Blueprint — MAXXENDATA Backup Server (Free Tier + 5-min Cloudflare Keep-Alive)
+# Deploy from https://dashboard.render.com/blueprints using xmanya26911-bit/MAXXENDATAPC (main)
+services:
+  - type: web
+    name: maxxendata-backup
+    runtime: docker
+    plan: free
+    branch: main
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "8080"
+      - key: VAULT_ROOT_DIR
+        value: /data
+      - key: MAXXENDATA_CLOUD_MODE
+        value: "1"
+      - key: OTA_SERVER_URL
+        value: https://maxxendata-ota.vercel.app
+      - key: EDGE_SERVER_URL
+        value: https://maxxendata-edge.maxxen-brain.workers.dev
+      - key: COMPANION_TOKEN
+        sync: false
+      - key: EDGE_TOKEN
+        sync: false
