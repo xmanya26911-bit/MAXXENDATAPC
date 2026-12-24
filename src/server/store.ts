@@ -49,6 +49,9 @@ const DEFAULT_CONFIG: VaultConfig = {
   otaServerUrl: 'https://maxxendata-ota.vercel.app',
   otaAccessKey: '',
   autoCheckUpdates: true,
+  edgeServerUrl: 'https://maxxendata-edge.maxxen-brain.workers.dev',
+  edgeToken: '',
+  renderBackupUrl: '',
 };
 
 export function writeJsonAtomic(filePath: string, data: unknown): void {
@@ -93,9 +96,14 @@ export class VaultStore {
   private cachedDbSize: number = -1;
   private itemByDedup = new Map<string, MediaItem>();
   private onLockHandlers: Array<() => void> = [];
+  private onSaveHandlers: Array<() => void> = [];
 
   public onLock(handler: () => void): void {
     this.onLockHandlers.push(handler);
+  }
+
+  public onSave(handler: () => void): void {
+    this.onSaveHandlers.push(handler);
   }
 
   private rebuildItemIndex(db: VaultDatabase): void {
@@ -242,7 +250,7 @@ export class VaultStore {
     return parsed;
   }
 
-  public saveDatabase(db: VaultDatabase): void {
+  public saveDatabase(db: VaultDatabase, options?: { skipEdgeHook?: boolean }): void {
     db.updatedAt = Date.now();
     if (db.deletedDedupIds) {
       const cutoff = db.updatedAt - 180 * 24 * 60 * 60 * 1000;
@@ -265,6 +273,15 @@ export class VaultStore {
     }
     this.cachedDb = db;
     this.rebuildItemIndex(db);
+    if (!options?.skipEdgeHook) {
+      for (const fn of this.onSaveHandlers) {
+        try {
+          fn();
+        } catch {
+          // ignore listener errors
+        }
+      }
+    }
   }
 
   public checkAutoLock(): void {
