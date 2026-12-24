@@ -274,6 +274,7 @@ export function GalleryTimeline({
               return (
               <article
                 key={item.dedupId}
+                style={{ contentVisibility: 'auto', containIntrinsicSize: '280px' }}
                 className={`group relative glass-card flex flex-col transition-colors ${
                   isSelected ? 'border-white ring-2 ring-white/40' : ''
                 }`}

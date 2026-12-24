@@ -422,7 +422,7 @@ app.get('/api/thumbs/:dedupId', requireCompanionAuth, async (req: Request, res: 
     const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
     const etag = `"enc-thumb-${dedupId}"`;
     res.setHeader('ETag', etag);
-    res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
     if (req.headers['if-none-match'] === etag) {
       res.status(304).end();
       return;
@@ -931,7 +931,7 @@ app.get('/api/media/:dedupId/thumb', requireBrowserUnlocked, async (req: Request
     const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
     const etag = `"thumb-${dedupId}"`;
     res.setHeader('ETag', etag);
-    res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
     if (req.headers['if-none-match'] === etag) {
       res.status(304).end();
       return;
