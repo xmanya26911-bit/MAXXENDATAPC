@@ -632,6 +632,15 @@ async function deleteEverywhere(
   stmts.push(touchTimelineStmt(env.DB, now));
   await env.DB.batch(stmts);
 
+  const thumbCache = (caches as unknown as { default?: Cache }).default;
+  if (thumbCache) {
+    await Promise.allSettled(
+      cleanIds.map((id) =>
+        thumbCache.delete(new Request(`https://cache.maxxendata.internal/thumbs/${id}`))
+      )
+    );
+  }
+
   let hfDeletedCount = 0;
   const hfErrors: string[] = [];
   if (alsoDeleteHf && hasHfProxy(env)) {
@@ -670,7 +679,7 @@ export default {
     );
   },
 
-  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
@@ -1113,11 +1122,33 @@ export default {
             status: 304,
             headers: {
               ETag: etag,
-              'Cache-Control': 'private, max-age=86400, immutable',
+              'Cache-Control': 'private, max-age=31536000, immutable',
               ...CORS_HEADERS,
             },
           });
         }
+
+        // Edge cache immutable encrypted thumbnails (checked AFTER Bearer auth above)
+        const edgeCache = kind === 'thumb' ? (caches as unknown as { default?: Cache }).default : undefined;
+        const cacheReq = edgeCache
+          ? new Request(`https://cache.maxxendata.internal/thumbs/${dedupId}`)
+          : null;
+        if (edgeCache && cacheReq) {
+          const cached = await edgeCache.match(cacheReq);
+          if (cached) {
+            const hitHeaders = new Headers({
+              'Content-Type': 'application/octet-stream',
+              'Cache-Control': 'private, max-age=31536000, immutable',
+              ETag: etag,
+              'X-MXD-Cache': 'HIT',
+              ...CORS_HEADERS,
+            });
+            const cLen = cached.headers.get('Content-Length');
+            if (cLen) hitHeaders.set('Content-Length', cLen);
+            return new Response(cached.body, { status: 200, headers: hitHeaders });
+          }
+        }
+
         const upstream = await signedHfFetch(env, 'GET', buildHfKey(env, kind, dedupId));
         if (!upstream.ok) {
           return jsonResponse(
@@ -1125,15 +1156,32 @@ export default {
             upstream.status === 404 ? 404 : 502
           );
         }
-        const headers = new Headers({
+
+        const clientHeaders = new Headers({
           'Content-Type': 'application/octet-stream',
-          'Cache-Control': 'private, max-age=86400, immutable',
+          'Cache-Control': 'private, max-age=31536000, immutable',
           ETag: etag,
+          'X-MXD-Cache': kind === 'thumb' ? 'MISS' : 'BYPASS',
           ...CORS_HEADERS,
         });
         const cl = upstream.headers.get('Content-Length');
-        if (cl) headers.set('Content-Length', cl);
-        return new Response(upstream.body, { status: 200, headers });
+        if (cl) clientHeaders.set('Content-Length', cl);
+
+        if (edgeCache && cacheReq && upstream.body) {
+          const [clientBody, cacheBody] = upstream.body.tee();
+          const storeHeaders = new Headers({
+            'Content-Type': 'application/octet-stream',
+            'Cache-Control': 'public, max-age=31536000, immutable',
+            ETag: etag,
+          });
+          if (cl) storeHeaders.set('Content-Length', cl);
+          ctx.waitUntil(
+            edgeCache.put(cacheReq, new Response(cacheBody, { status: 200, headers: storeHeaders }))
+          );
+          return new Response(clientBody, { status: 200, headers: clientHeaders });
+        }
+
+        return new Response(upstream.body, { status: 200, headers: clientHeaders });
       }
 
       return jsonResponse({ error: 'Not found.' }, 404);
