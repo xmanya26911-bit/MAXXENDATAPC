@@ -5,11 +5,15 @@
  * - Encrypted `.mxd` blobs & `.thumb.mxd` thumbnails remain in Hugging Face S3.
  * - Master Passphrase / Master Key NEVER leave the user's devices.
  * - Metadata, dedup checks, tombstones, AI sync, and profile sync run in D1 (APAC).
+ * - Automatic 5-minute Cron Trigger:
+ *   1. Pings `RENDER_BACKUP_URL/api/health` so Render free tier never hits its 15-min sleep.
+ *   2. Syncs any new encrypted `.mxd` keys from Hugging Face S3 into D1 (when `HF_*` secrets are set).
  */
 
 export interface Env {
   DB: D1Database;
   COMPANION_TOKEN: string;
+  RENDER_BACKUP_URL?: string;
   HF_ENDPOINT?: string;
   HF_BUCKET?: string;
   HF_PREFIX?: string;
@@ -87,6 +91,16 @@ interface IncomingMediaItem {
   subjectBox?: number[] | null;
   aiIndexedAt?: number | null;
   trashedAt?: number | null;
+}
+
+interface KeepAliveStatus {
+  configured: boolean;
+  url: string;
+  lastPingOk: boolean;
+  lastStatus: number;
+  lastLatencyMs: number;
+  lastCheckedAt: number;
+  lastError: string;
 }
 
 const DEDUP_RE = /^[a-z0-9_-]{8,128}$/i;
@@ -185,7 +199,8 @@ function encodeRfc3986(segment: string): string {
 async function signedHfFetch(
   env: Env,
   method: 'GET' | 'HEAD' | 'DELETE',
-  objectKey: string
+  objectKey: string,
+  queryParams: Record<string, string> = {}
 ): Promise<Response> {
   const endpointRaw = (env.HF_ENDPOINT || 'https://s3.hf.co').trim().replace(/\/+$/, '');
   const endpointUrl = new URL(endpointRaw);
@@ -194,9 +209,19 @@ async function signedHfFetch(
   const accessKey = env.HF_ACCESS_KEY!.trim();
   const secretKey = env.HF_SECRET_KEY!.trim();
 
-  const encodedKey = objectKey.split('/').map(encodeRfc3986).join('/');
-  const canonicalUri = `/${encodeRfc3986(bucket)}/${encodedKey}`;
-  const targetUrl = `${endpointUrl.origin}${canonicalUri}`;
+  const encodedKey = objectKey
+    ? objectKey.split('/').map(encodeRfc3986).join('/')
+    : '';
+  const canonicalUri = encodedKey
+    ? `/${encodeRfc3986(bucket)}/${encodedKey}`
+    : `/${encodeRfc3986(bucket)}`;
+
+  const canonicalQuery = Object.keys(queryParams)
+    .sort()
+    .map((k) => `${encodeRfc3986(k)}=${encodeRfc3986(queryParams[k])}`)
+    .join('&');
+
+  const targetUrl = `${endpointUrl.origin}${canonicalUri}${canonicalQuery ? `?${canonicalQuery}` : ''}`;
 
   const now = new Date();
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
@@ -212,7 +237,7 @@ async function signedHfFetch(
   const canonicalRequest = [
     method,
     canonicalUri,
-    '',
+    canonicalQuery,
     canonicalHeaders,
     signedHeaders,
     payloadHash,
@@ -250,6 +275,261 @@ function buildHfKey(env: Env, kind: 'blob' | 'thumb', dedupId: string): string {
   const prefix = (env.HF_PREFIX || '').trim().replace(/^\/+|\/+$/g, '');
   const rel = kind === 'blob' ? `blobs/${dedupId}.mxd` : `thumbs/${dedupId}.thumb.mxd`;
   return prefix ? `${prefix}/${rel}` : rel;
+}
+
+function extractXmlTag(block: string, tag: string): string {
+  const m = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i').exec(block);
+  return m ? m[1].trim() : '';
+}
+
+function decodeXmlEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+async function syncHfBucketToD1(env: Env): Promise<{
+  configured: boolean;
+  scanned: number;
+  inserted: number;
+  skippedExisting: number;
+  errors: string[];
+  updatedAt: number;
+}> {
+  if (!hasHfProxy(env)) {
+    return {
+      configured: false,
+      scanned: 0,
+      inserted: 0,
+      skippedExisting: 0,
+      errors: [],
+      updatedAt: await getTimelineUpdatedAt(env.DB),
+    };
+  }
+
+  const prefixClean = (env.HF_PREFIX || '').trim().replace(/^\/+|\/+$/g, '');
+  const listPrefix = prefixClean ? `${prefixClean}/blobs/` : 'blobs/';
+  const thumbMap = new Map<string, number>();
+  const blobs: Array<{ dedupId: string; size: number; lastModifiedMs: number }> = [];
+  const errors: string[] = [];
+
+  // Paginate ListObjectsV2 for blobs/
+  let token = '';
+  for (let page = 0; page < 15; page++) {
+    const qp: Record<string, string> = { 'list-type': '2', prefix: listPrefix, 'max-keys': '1000' };
+    if (token) qp['continuation-token'] = token;
+    const resp = await signedHfFetch(env, 'GET', '', qp);
+    if (!resp.ok) {
+      errors.push(`HF ListObjectsV2 blobs HTTP ${resp.status}`);
+      break;
+    }
+    const xml = await resp.text();
+    const blocks = xml.match(/<Contents>[\s\S]*?<\/Contents>/gi) || [];
+    for (const blk of blocks) {
+      const key = decodeXmlEntities(extractXmlTag(blk, 'Key'));
+      if (!key.endsWith('.mxd')) continue;
+      const base = key.slice(key.lastIndexOf('/') + 1, -4);
+      const dedupId = sanitizeDedupId(base);
+      if (!dedupId) continue;
+      const size = Number(extractXmlTag(blk, 'Size') || 0) || 0;
+      const lm = Date.parse(extractXmlTag(blk, 'LastModified') || '') || Date.now();
+      blobs.push({ dedupId, size, lastModifiedMs: lm });
+    }
+    const truncated = extractXmlTag(xml, 'IsTruncated').toLowerCase() === 'true';
+    token = truncated ? decodeXmlEntities(extractXmlTag(xml, 'NextContinuationToken')) : '';
+    if (!token) break;
+  }
+
+  // Optionally fetch thumbs/ sizes so D1 knows thumb presence
+  const thumbPrefix = prefixClean ? `${prefixClean}/thumbs/` : 'thumbs/';
+  const tResp = await signedHfFetch(env, 'GET', '', {
+    'list-type': '2',
+    prefix: thumbPrefix,
+    'max-keys': '1000',
+  }).catch(() => null);
+  if (tResp && tResp.ok) {
+    const tXml = await tResp.text();
+    const tBlocks = tXml.match(/<Contents>[\s\S]*?<\/Contents>/gi) || [];
+    for (const blk of tBlocks) {
+      const key = decodeXmlEntities(extractXmlTag(blk, 'Key'));
+      if (!key.endsWith('.thumb.mxd')) continue;
+      const base = key.slice(key.lastIndexOf('/') + 1, -10);
+      const dedupId = sanitizeDedupId(base);
+      if (dedupId) {
+        thumbMap.set(dedupId, Number(extractXmlTag(blk, 'Size') || 0) || 0);
+      }
+    }
+  }
+
+  const [existingRes, tombRes] = await Promise.all([
+    env.DB.prepare('SELECT dedup_id FROM media_items').all<{ dedup_id: string }>(),
+    env.DB.prepare('SELECT dedup_id FROM deleted_tombstones').all<{ dedup_id: string }>(),
+  ]);
+  const existingSet = new Set((existingRes.results || []).map((r) => r.dedup_id.toLowerCase()));
+  const tombSet = new Set((tombRes.results || []).map((r) => r.dedup_id.toLowerCase()));
+
+  const now = Date.now();
+  const stmts: D1PreparedStatement[] = [];
+  let inserted = 0;
+  let skippedExisting = 0;
+
+  for (const b of blobs) {
+    if (tombSet.has(b.dedupId)) {
+      skippedExisting++;
+      continue;
+    }
+    if (existingSet.has(b.dedupId)) {
+      stmts.push(
+        env.DB.prepare(
+          'UPDATE media_items SET hf_synced = 1, encrypted_size_bytes = MAX(encrypted_size_bytes, ?), thumb_size_bytes = MAX(thumb_size_bytes, ?) WHERE dedup_id = ?'
+        ).bind(b.size, thumbMap.get(b.dedupId) ?? 0, b.dedupId)
+      );
+      skippedExisting++;
+      continue;
+    }
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO media_items (
+          dedup_id, uuid, original_filename, mime_type, capture_timestamp, imported_at,
+          original_size_bytes, encrypted_size_bytes, thumb_size_bytes, blob_sha256,
+          is_video, duration_ms, width, height, pc_synced, hf_synced,
+          ai_tags_json, ai_caption, ai_category, aesthetic_score,
+          highlight_start_ms, highlight_end_ms, is_3d_capable, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,0,0,0,0,0,1,'[]','','',0.5,0,0,0,?)`
+      ).bind(
+        b.dedupId,
+        b.dedupId,
+        `IMG_${b.dedupId.slice(0, 12)}.jpg`,
+        'application/octet-stream',
+        b.lastModifiedMs,
+        b.lastModifiedMs,
+        Math.max(0, b.size - 32),
+        b.size,
+        thumbMap.get(b.dedupId) ?? 0,
+        '',
+        now
+      )
+    );
+    inserted++;
+  }
+
+  for (let i = 0; i < stmts.length; i += 80) {
+    await env.DB.batch(stmts.slice(i, i + 80));
+  }
+
+  const finalMeta: D1PreparedStatement[] = [
+    env.DB.prepare(
+      "INSERT INTO vault_meta (key, value, updated_at) VALUES ('hf_last_sync_at', ?, ?) " +
+        'ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+    ).bind(String(now), now),
+  ];
+  if (inserted > 0) {
+    finalMeta.push(touchTimelineStmt(env.DB, now));
+  }
+  await env.DB.batch(finalMeta);
+
+  return {
+    configured: true,
+    scanned: blobs.length,
+    inserted,
+    skippedExisting,
+    errors,
+    updatedAt: now,
+  };
+}
+
+async function pingRenderBackup(env: Env): Promise<KeepAliveStatus> {
+  const rawUrl = (env.RENDER_BACKUP_URL || '').trim().replace(/\/+$/, '');
+  const now = Date.now();
+  if (!rawUrl) {
+    return {
+      configured: false,
+      url: '',
+      lastPingOk: false,
+      lastStatus: 0,
+      lastLatencyMs: 0,
+      lastCheckedAt: now,
+      lastError: '',
+    };
+  }
+
+  const start = Date.now();
+  let ok = false;
+  let status = 0;
+  let error = '';
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const resp = await fetch(`${rawUrl}/api/health`, {
+        method: 'GET',
+        headers: { 'User-Agent': 'MAXXENDATA-Edge-KeepAlive/1.0' },
+        signal: controller.signal,
+      });
+      status = resp.status;
+      ok = resp.ok;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    error = err instanceof Error ? err.message : 'Ping failed';
+  }
+
+  const payload: KeepAliveStatus = {
+    configured: true,
+    url: rawUrl,
+    lastPingOk: ok,
+    lastStatus: status,
+    lastLatencyMs: Date.now() - start,
+    lastCheckedAt: now,
+    lastError: error,
+  };
+
+  await env.DB.prepare(
+    "INSERT INTO vault_meta (key, value, updated_at) VALUES ('render_keepalive_status', ?, ?) " +
+      'ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+  )
+    .bind(JSON.stringify(payload), now)
+    .run();
+
+  return payload;
+}
+
+async function getKeepAliveStatus(env: Env): Promise<KeepAliveStatus> {
+  const rawUrl = (env.RENDER_BACKUP_URL || '').trim().replace(/\/+$/, '');
+  if (!rawUrl) {
+    return {
+      configured: false,
+      url: '',
+      lastPingOk: false,
+      lastStatus: 0,
+      lastLatencyMs: 0,
+      lastCheckedAt: 0,
+      lastError: '',
+    };
+  }
+  const row = await env.DB.prepare(
+    "SELECT value FROM vault_meta WHERE key = 'render_keepalive_status'"
+  ).first<{ value: string }>();
+  if (row?.value) {
+    try {
+      return JSON.parse(row.value) as KeepAliveStatus;
+    } catch {
+      // ignore malformed
+    }
+  }
+  return {
+    configured: true,
+    url: rawUrl,
+    lastPingOk: false,
+    lastStatus: 0,
+    lastLatencyMs: 0,
+    lastCheckedAt: 0,
+    lastError: 'Pending first cron ping',
+  };
 }
 
 function rowToTimelineItem(row: MediaRow) {
@@ -381,6 +661,15 @@ async function deleteEverywhere(
 }
 
 export default {
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(
+      Promise.allSettled([
+        pingRenderBackup(env),
+        syncHfBucketToD1(env),
+      ])
+    );
+  },
+
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -392,11 +681,15 @@ export default {
     try {
       // Public health endpoint (zero sensitive data)
       if (request.method === 'GET' && path === '/api/health') {
-        const [countRow, updatedAt] = await Promise.all([
+        const [countRow, updatedAt, hfSyncRow, renderBackup] = await Promise.all([
           env.DB.prepare('SELECT COUNT(*) AS cnt FROM media_items WHERE trashed_at IS NULL').first<{
             cnt: number;
           }>(),
           getTimelineUpdatedAt(env.DB),
+          env.DB.prepare("SELECT value FROM vault_meta WHERE key = 'hf_last_sync_at'").first<{
+            value: string;
+          }>(),
+          getKeepAliveStatus(env),
         ]);
         const cf = (request as Request & { cf?: { colo?: string; country?: string } }).cf;
         return jsonResponse({
@@ -406,8 +699,11 @@ export default {
           vaultRoot: 'cloudflare-d1://maxxendata-vault-db',
           region: cf?.colo || 'edge',
           hfProxyConfigured: hasHfProxy(env),
+          hfLastSyncAt: Number(hfSyncRow?.value ?? 0) || 0,
           itemCount: countRow?.cnt ?? 0,
           updatedAt,
+          renderBackup,
+          cronKeepAlive: '*/5 * * * *',
         });
       }
 
@@ -416,6 +712,7 @@ export default {
           service: 'MAXXENDATA Edge Worker',
           mode: 'cloudflare-d1',
           zeroKnowledge: true,
+          cronKeepAlive: '*/5 * * * *',
           health: '/api/health',
         });
       }
@@ -428,6 +725,20 @@ export default {
       const authorized = await timingSafeTokenEqual(provided, env.COMPANION_TOKEN);
       if (!authorized) {
         return jsonResponse({ error: 'Invalid or missing Bearer token.' }, 401);
+      }
+
+      // GET /api/companion/keepalive & POST /api/companion/keepalive/ping
+      if (request.method === 'GET' && path === '/api/companion/keepalive') {
+        return jsonResponse(await getKeepAliveStatus(env));
+      }
+      if (request.method === 'POST' && path === '/api/companion/keepalive/ping') {
+        return jsonResponse(await pingRenderBackup(env));
+      }
+
+      // POST /api/companion/sync-hf (list HF S3 bucket and index new .mxd keys into D1)
+      if (request.method === 'POST' && path === '/api/companion/sync-hf') {
+        const res = await syncHfBucketToD1(env);
+        return jsonResponse({ ok: true, ...res });
       }
 
       // POST /api/check-dedup
