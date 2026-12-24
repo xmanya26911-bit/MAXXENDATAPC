@@ -16,6 +16,12 @@ import {
 import { resolveTrackAudioBytes } from './src/server/audioSynth';
 import { decryptMxdBuffer } from './src/server/crypto';
 import {
+  DEFAULT_EDGE_SERVER_URL,
+  getEdgeSyncStatus,
+  scheduleEdgeSync,
+  syncWithEdgeD1,
+} from './src/server/edgeSync';
+import {
   backfillVaultMetadata,
   handleAndroidChunkUpload,
   importSampleEncryptedMedia,
@@ -130,6 +136,10 @@ store.onLock(() => {
     entry.buf.fill(0);
   }
   videoCache.clear();
+});
+
+store.onSave(() => {
+  scheduleEdgeSync(store);
 });
 
 function sendJsonFast(req: Request, res: Response, payload: unknown, etag?: string): void {
@@ -662,6 +672,7 @@ app.post('/api/auth/unlock', (req: Request, res: Response) => {
     const { sessionToken } = store.unlock(passphrase);
     store.purgeExpiredTrash();
     triggerAutoHfDiscovery(store);
+    syncWithEdgeD1(store).catch(() => {});
     res.json({
       sessionToken,
       health: store.getHealth(),
@@ -737,6 +748,9 @@ app.get('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) =
     aiModel: db.config.aiModel || DEFAULT_AI_MODEL,
     otaUrl: db.config.otaServerUrl || DEFAULT_PC_OTA_SERVER_URL,
     otaAccessKey: db.config.otaAccessKey || '',
+    edgeUrl: db.config.edgeServerUrl || DEFAULT_EDGE_SERVER_URL,
+    edgeToken: db.config.edgeToken || '',
+    renderBackupUrl: db.config.renderBackupUrl || '',
   };
 
   res.json({
@@ -761,6 +775,9 @@ app.get('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) =
       otaServerUrl: db.config.otaServerUrl || DEFAULT_PC_OTA_SERVER_URL,
       hasOtaAccessKey: Boolean(db.config.otaAccessKey),
       autoCheckUpdates: db.config.autoCheckUpdates !== false,
+      edgeServerUrl: db.config.edgeServerUrl || DEFAULT_EDGE_SERVER_URL,
+      hasEdgeToken: Boolean(db.config.edgeToken?.trim() || process.env.EDGE_TOKEN),
+      renderBackupUrl: db.config.renderBackupUrl || '',
     },
     pairingPayload,
   });
@@ -828,9 +845,19 @@ app.put('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) =
     if (typeof body.autoCheckUpdates === 'boolean') {
       db.config.autoCheckUpdates = body.autoCheckUpdates;
     }
+    if (typeof body.edgeServerUrl === 'string' && body.edgeServerUrl.trim()) {
+      db.config.edgeServerUrl = body.edgeServerUrl.trim().replace(/\/+$/, '');
+    }
+    if (typeof body.edgeToken === 'string' && body.edgeToken.trim()) {
+      db.config.edgeToken = body.edgeToken.trim();
+    }
+    if (typeof body.renderBackupUrl === 'string') {
+      db.config.renderBackupUrl = body.renderBackupUrl.trim().replace(/\/+$/, '');
+    }
 
     store.saveDatabase(db);
     triggerAutoHfDiscovery(store);
+    syncWithEdgeD1(store).catch(() => {});
     res.json({ ok: true, health: store.getHealth() });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid settings.' });
@@ -1405,6 +1432,19 @@ app.post('/api/sync/hf/restore', requireBrowserUnlocked, async (req: Request, re
     });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'HF Bucket restore failed.' });
+  }
+});
+
+app.get('/api/sync/edge/status', requireBrowserUnlocked, (_req: Request, res: Response) => {
+  res.json({ status: getEdgeSyncStatus(store), health: store.getHealth() });
+});
+
+app.post('/api/sync/edge', requireBrowserUnlocked, async (_req: Request, res: Response) => {
+  try {
+    const status = await syncWithEdgeD1(store);
+    res.json({ ok: !status.lastError, status, health: store.getHealth() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Edge D1 sync failed.' });
   }
 });
 
