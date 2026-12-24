@@ -225,7 +225,7 @@ export class VaultStore {
       }
     }
 
-    const raw = fs.readFileSync(this.vaultJsonPath, 'utf8');
+    const raw = fs.readFileSync(this.vaultJsonPath, 'utf8').replace(/^\uFEFF/, '');
     const parsed = JSON.parse(raw) as VaultDatabase;
     parsed.config = {
       ...DEFAULT_CONFIG,

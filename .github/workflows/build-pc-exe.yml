@@ -105,3 +105,19 @@ jobs:
             }
           }
           Write-Warning "Cloudflare mirror still syncing; 5-min Cron Trigger will finish it automatically."
+
+      - name: Verify Cloudflare mirror SHA-256
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $expect = (Get-Content release/release-meta-pc.json | ConvertFrom-Json).sha256
+          $url = "https://maxxendata-edge.maxxen-brain.workers.dev/api/ota/download?platform=pc"
+          for ($i = 1; $i -le 12; $i++) {
+            curl.exe -s --max-time 180 "$url" -o mirror.exe
+            $got = (Get-FileHash mirror.exe -Algorithm SHA256).Hash.ToLower()
+            Write-Host "attempt $i expect=$expect got=$got"
+            if ($got -eq $expect) { Write-Host "Cloudflare EXE mirror VERIFIED."; exit 0 }
+            curl.exe -s -X POST "https://maxxendata-edge.maxxen-brain.workers.dev/api/ota/sync?platform=pc" | Out-Null
+            Start-Sleep -Seconds 3
+          }
+          Write-Warning "Cloudflare EXE mirror SHA mismatch after retries."
