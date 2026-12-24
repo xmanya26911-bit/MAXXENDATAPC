@@ -21,6 +21,9 @@ export interface VaultConfig {
   otaServerUrl?: string;
   otaAccessKey?: string;
   autoCheckUpdates?: boolean;
+  edgeServerUrl?: string;
+  edgeToken?: string;
+  renderBackupUrl?: string;
 }
 
 export interface KeyMeta {
@@ -197,6 +200,9 @@ export interface VaultPairingPayload {
   aiModel?: string;
   otaUrl?: string;
   otaAccessKey?: string;
+  edgeUrl?: string;
+  edgeToken?: string;
+  renderBackupUrl?: string;
 }
 
 export interface PcBuildMeta {
