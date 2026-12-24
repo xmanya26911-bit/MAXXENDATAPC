@@ -9,7 +9,6 @@ import {
   QrCode,
   Search,
   Smartphone,
-  Sparkles,
   Upload,
 } from 'lucide-react';
 import {
@@ -41,7 +40,6 @@ import { AlbumsView } from './components/AlbumsView';
 import { GalleryTimeline } from './components/GalleryTimeline';
 import { IntegrityScrubberView } from './components/IntegrityScrubberView';
 import { MediaLightbox } from './components/MediaLightbox';
-import { MemoriesSection } from './components/MemoriesSection';
 import { MemoryPlayerModal } from './components/MemoryPlayerModal';
 import { OtaUpdateModal } from './components/OtaUpdateModal';
 import { PairAndroidModal } from './components/PairAndroidModal';
@@ -831,20 +829,7 @@ export default function App() {
         )}
 
         {activeTab === 'timeline' && (
-          <div className="space-y-6">
-            <MemoriesSection
-              memories={memories}
-              onPlayMemory={handlePlayMemory}
-              onGeneratePromptReel={handleGeneratePromptReel}
-              onRunAiIndexBatch={handleRunAiIndexBatch}
-              onRunMetadataBackfill={handleRunMetadataBackfill}
-              indexingAi={indexingAi}
-              backfillingMeta={backfillingMeta}
-              buildingReel={buildingReel}
-              aiConfigured={health.aiConfigured}
-              unindexedCount={unindexedCount}
-            />
-
+          <div className="space-y-4">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="inline-flex items-center p-1 rounded-lg border border-[#27272A] bg-[#121216]">
@@ -897,20 +882,10 @@ export default function App() {
                       setSearchQuery(e.target.value);
                       if (aiExpandedTerms) setAiExpandedTerms(null);
                     }}
-                    placeholder="Search beach, night, bike, place, date…"
+                    placeholder="Search filename, place, date…"
                     className="w-full rounded-lg border border-white/15 bg-[#09090B] pl-9 pr-3.5 py-2 text-xs text-white placeholder-zinc-500 focus:border-white focus:outline-none"
                   />
                 </div>
-                <button
-                  type="button"
-                  onClick={handleAiSearchExpand}
-                  disabled={!searchQuery.trim()}
-                  title="Expand query with Nemotron Omni AI"
-                  className="inline-flex items-center gap-1 rounded-lg border border-white/25 bg-white/10 px-2.5 py-2 text-xs font-medium text-white hover:bg-white/20 disabled:opacity-40 cursor-pointer shrink-0"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>AI</span>
-                </button>
               </div>
             </div>
 
@@ -920,7 +895,6 @@ export default function App() {
               onSelect={(item) => setLightboxItem(item)}
               onToggleFavorite={handleToggleFavorite}
               onDeleteBatch={handlePurgeBatch}
-              onCreateReelBatch={handleCreateReelFromSelection}
               onTriggerUpload={() => fileInputRef.current?.click()}
               onImportSamples={handleImportSamples}
               importingSamples={importingSamples}
