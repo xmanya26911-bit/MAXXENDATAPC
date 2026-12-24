@@ -3,6 +3,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import zlib from 'zlib';
 import {
   DEFAULT_AI_BASE_URL,
   DEFAULT_AI_MODEL,
@@ -49,6 +50,116 @@ const app = express();
 const store = new VaultStore();
 const otaManager = new PcOtaUpdaterManager();
 let shutdownHandler: (() => void) | undefined;
+
+// ---------------------------------------------------------------------------
+// Fast RAM LRU caches (decrypted thumbs & active video seeks) - wiped on lock
+// ---------------------------------------------------------------------------
+const THUMB_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const thumbCache = new Map<string, { buf: Buffer; contentType: string }>();
+let thumbCacheBytes = 0;
+
+const VIDEO_CACHE_MAX_ENTRIES = 2;
+const VIDEO_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+const VIDEO_CACHE_TTL_MS = 5 * 60 * 1000;
+const videoCache = new Map<string, { buf: Buffer; expiresAt: number }>();
+
+function getCachedThumb(dedupId: string) {
+  const hit = thumbCache.get(dedupId);
+  if (!hit) return undefined;
+  // Promote to MRU
+  thumbCache.delete(dedupId);
+  thumbCache.set(dedupId, hit);
+  return hit;
+}
+
+function setCachedThumb(dedupId: string, buf: Buffer, contentType: string): void {
+  if (buf.length > 4 * 1024 * 1024) return;
+  const existing = thumbCache.get(dedupId);
+  if (existing) {
+    thumbCacheBytes -= existing.buf.length;
+    thumbCache.delete(dedupId);
+  }
+  while (thumbCacheBytes + buf.length > THUMB_CACHE_MAX_BYTES && thumbCache.size > 0) {
+    const oldestKey = thumbCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = thumbCache.get(oldestKey);
+    if (oldest) thumbCacheBytes -= oldest.buf.length;
+    thumbCache.delete(oldestKey);
+  }
+  thumbCache.set(dedupId, { buf, contentType });
+  thumbCacheBytes += buf.length;
+}
+
+function getCachedVideo(dedupId: string): Buffer | undefined {
+  const hit = videoCache.get(dedupId);
+  if (!hit) return undefined;
+  if (Date.now() > hit.expiresAt) {
+    hit.buf.fill(0);
+    videoCache.delete(dedupId);
+    return undefined;
+  }
+  hit.expiresAt = Date.now() + VIDEO_CACHE_TTL_MS;
+  videoCache.delete(dedupId);
+  videoCache.set(dedupId, hit);
+  return hit.buf;
+}
+
+function setCachedVideo(dedupId: string, buf: Buffer): void {
+  if (buf.length > VIDEO_CACHE_MAX_BYTES) return;
+  const existing = videoCache.get(dedupId);
+  if (existing) {
+    existing.buf.fill(0);
+    videoCache.delete(dedupId);
+  }
+  while (videoCache.size >= VIDEO_CACHE_MAX_ENTRIES) {
+    const oldestKey = videoCache.keys().next().value;
+    if (!oldestKey) break;
+    videoCache.get(oldestKey)?.buf.fill(0);
+    videoCache.delete(oldestKey);
+  }
+  videoCache.set(dedupId, { buf, expiresAt: Date.now() + VIDEO_CACHE_TTL_MS });
+}
+
+store.onLock(() => {
+  for (const entry of thumbCache.values()) {
+    entry.buf.fill(0);
+  }
+  thumbCache.clear();
+  thumbCacheBytes = 0;
+  for (const entry of videoCache.values()) {
+    entry.buf.fill(0);
+  }
+  videoCache.clear();
+});
+
+function sendJsonFast(req: Request, res: Response, payload: unknown, etag?: string): void {
+  if (etag) {
+    res.setHeader('ETag', etag);
+    if (req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
+  }
+  const json = JSON.stringify(payload);
+  const acceptEnc = String(req.headers['accept-encoding'] || '');
+  if (json.length > 2048 && acceptEnc.includes('gzip')) {
+    zlib.gzip(Buffer.from(json, 'utf8'), (err, gz) => {
+      if (err) {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.send(json);
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', gz.length);
+      res.send(gz);
+    });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.send(json);
+}
 
 export function setServerShutdownHandler(fn: (() => void) | undefined): void {
   shutdownHandler = fn;
@@ -138,6 +249,9 @@ app.get('/api/health', (_req: Request, res: Response) => {
     ok: true,
     vaultRoot: health.vaultRoot,
     freeBytes: health.freeBytes,
+    region: process.env.RAILWAY_REGION || process.env.FLY_REGION || 'local',
+    cloudMode: process.env.MAXXENDATA_CLOUD_MODE === '1',
+    uptimeSec: Math.floor(process.uptime()),
   });
 });
 
@@ -293,9 +407,16 @@ app.get('/api/blobs/:dedupId', requireCompanionAuth, (req: Request, res: Respons
   }
 });
 
-app.get('/api/thumbs/:dedupId', requireCompanionAuth, (req: Request, res: Response) => {
+app.get('/api/thumbs/:dedupId', requireCompanionAuth, async (req: Request, res: Response) => {
   try {
     const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
+    const etag = `"enc-thumb-${dedupId}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+    if (req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
     const thumbFull = store.thumbPathFor(dedupId);
     if (!fs.existsSync(thumbFull)) {
       res.status(404).json({ error: 'Thumbnail not found.' });
@@ -308,11 +429,18 @@ app.get('/api/thumbs/:dedupId', requireCompanionAuth, (req: Request, res: Respon
   }
 });
 
-app.get('/api/companion/timeline', requireCompanionAuth, (_req: Request, res: Response) => {
+app.get('/api/companion/timeline', requireCompanionAuth, (req: Request, res: Response) => {
   purgeExpiredTrashEverywhere(store).catch(() => {});
   const db = store.getDatabase();
+  const since = Number(req.query.since ?? 0);
+  const etag = `"tl-${db.updatedAt}-${db.items.length}-${since}"`;
+  if (req.headers['if-none-match'] === etag) {
+    res.setHeader('ETag', etag);
+    res.status(304).end();
+    return;
+  }
   const items = db.items
-    .filter((i) => i.trashedAt === null)
+    .filter((i) => i.trashedAt === null && (!since || (i.importedAt || i.captureTimestamp) >= since || (i.aiIndexedAt ?? 0) >= since))
     .map((i) => ({
       uuid: i.uuid,
       originalFilename: i.originalFilename,
@@ -346,10 +474,16 @@ app.get('/api/companion/timeline', requireCompanionAuth, (_req: Request, res: Re
       subjectBox: i.subjectBox ?? null,
       aiIndexedAt: i.aiIndexedAt ?? null,
     }));
-  res.json({
-    items,
-    deletedDedupIds: store.getDeletedDedupIds(),
-  });
+  sendJsonFast(
+    req,
+    res,
+    {
+      items,
+      deletedDedupIds: store.getDeletedDedupIds(),
+      updatedAt: db.updatedAt,
+    },
+    etag
+  );
 });
 
 app.post('/api/companion/ai-sync', requireCompanionAuth, (req: Request, res: Response) => {
@@ -703,14 +837,20 @@ app.put('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) =
   }
 });
 
-app.get('/api/timeline', requireBrowserUnlocked, (_req: Request, res: Response) => {
+app.get('/api/timeline', requireBrowserUnlocked, (req: Request, res: Response) => {
   store.purgeExpiredTrash();
   const db = store.getDatabase();
-  res.json({
-    items: db.items,
-    albums: db.albums,
-    health: store.getHealth(),
-  });
+  const etag = `"web-tl-${db.updatedAt}-${db.items.length}"`;
+  sendJsonFast(
+    req,
+    res,
+    {
+      items: db.items,
+      albums: db.albums,
+      health: store.getHealth(),
+    },
+    etag
+  );
 });
 
 app.post('/api/web-upload', requireBrowserUnlocked, async (req: Request, res: Response) => {
@@ -758,12 +898,27 @@ app.post('/api/web-upload', requireBrowserUnlocked, async (req: Request, res: Re
   }
 });
 
-app.get('/api/media/:dedupId/thumb', requireBrowserUnlocked, (req: Request, res: Response) => {
+app.get('/api/media/:dedupId/thumb', requireBrowserUnlocked, async (req: Request, res: Response) => {
   try {
     const masterKey = store.getMasterKey();
     const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
-    const db = store.getDatabase();
-    const item = db.items.find((i) => i.dedupId === dedupId);
+    const etag = `"thumb-${dedupId}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
+    if (req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
+
+    const cached = getCachedThumb(dedupId);
+    if (cached) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('X-Vault-Cache', 'HIT');
+      res.send(cached.buf);
+      return;
+    }
+
+    const item = store.getItemByDedupId(dedupId);
     if (!item) {
       res.status(404).json({ error: 'Media item not found.' });
       return;
@@ -778,7 +933,7 @@ app.get('/api/media/:dedupId/thumb', requireBrowserUnlocked, (req: Request, res:
       return;
     }
 
-    const encrypted = fs.readFileSync(targetPath);
+    const encrypted = await fs.promises.readFile(targetPath);
     const plaintext = decryptMxdBuffer(encrypted, masterKey);
 
     const isSvg =
@@ -786,8 +941,10 @@ app.get('/api/media/:dedupId/thumb', requireBrowserUnlocked, (req: Request, res:
       targetPath === thumbFull &&
       plaintext.subarray(0, 5).toString('utf8').includes('<svg');
 
-    res.setHeader('Content-Type', isSvg ? 'image/svg+xml' : item.isVideo ? 'image/jpeg' : item.mimeType);
-    res.setHeader('Cache-Control', 'private, max-age=300');
+    const contentType = isSvg ? 'image/svg+xml' : item.isVideo ? 'image/jpeg' : item.mimeType;
+    setCachedThumb(dedupId, plaintext, contentType);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Vault-Cache', 'MISS');
     res.send(plaintext);
   } catch (err) {
     res.status(500).json({
@@ -800,26 +957,29 @@ app.get('/api/media/:dedupId/stream', requireBrowserUnlocked, async (req: Reques
   try {
     const masterKey = store.getMasterKey();
     const dedupId = sanitizeIdentifier(String(req.params.dedupId), 'dedupId').toLowerCase();
-    const db = store.getDatabase();
-    let item = db.items.find((i) => i.dedupId === dedupId);
+    let item = store.getItemByDedupId(dedupId);
     if (!item) {
       res.status(404).json({ error: 'Media item not found.' });
       return;
     }
 
-    const blobFull = store.blobPathFor(dedupId);
-    if (!fs.existsSync(blobFull)) {
-      if (item.hfSynced) {
-        const ensured = await ensureBlobLocal(store, dedupId);
-        item = ensured.item;
-      } else {
-        res.status(404).json({ error: 'Encrypted blob missing on disk.' });
-        return;
+    let plaintext = getCachedVideo(dedupId);
+    if (!plaintext) {
+      const blobFull = store.blobPathFor(dedupId);
+      if (!fs.existsSync(blobFull)) {
+        if (item.hfSynced) {
+          const ensured = await ensureBlobLocal(store, dedupId);
+          item = ensured.item;
+        } else {
+          res.status(404).json({ error: 'Encrypted blob missing on disk.' });
+          return;
+        }
       }
-    }
 
-    const encrypted = fs.readFileSync(blobFull);
-    const plaintext = decryptMxdBuffer(encrypted, masterKey);
+      const encrypted = await fs.promises.readFile(blobFull);
+      plaintext = decryptMxdBuffer(encrypted, masterKey);
+      setCachedVideo(dedupId, plaintext);
+    }
     const totalLength = plaintext.length;
 
     res.setHeader('Accept-Ranges', 'bytes');
