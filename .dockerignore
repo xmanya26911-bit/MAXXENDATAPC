@@ -1,0 +1,13 @@
+node_modules
+dist
+dist-server
+release
+build
+preview_vault_sandbox
+.git
+.env
+.env.*
+*.log
+*.exe
+*.apk
+ota/node_modules

@@ -87,6 +87,34 @@ export class VaultStore {
   private activeSessions = new Set<string>();
   private lastActivityAt: number = 0;
 
+  // In-memory DB cache + O(1) dedupId index (invalidated on saveDatabase or external mtime/size change)
+  private cachedDb: VaultDatabase | null = null;
+  private cachedDbMtimeMs: number = -1;
+  private cachedDbSize: number = -1;
+  private itemByDedup = new Map<string, MediaItem>();
+  private onLockHandlers: Array<() => void> = [];
+
+  public onLock(handler: () => void): void {
+    this.onLockHandlers.push(handler);
+  }
+
+  private rebuildItemIndex(db: VaultDatabase): void {
+    const next = new Map<string, MediaItem>();
+    for (const item of db.items) {
+      next.set(item.dedupId.toLowerCase(), item);
+    }
+    this.itemByDedup = next;
+  }
+
+  public getItemByDedupId(dedupId: string): MediaItem | undefined {
+    this.getDatabase();
+    return this.itemByDedup.get(dedupId.trim().toLowerCase());
+  }
+
+  public getDatabaseUpdatedAt(): number {
+    return this.getDatabase().updatedAt;
+  }
+
   constructor(customRootDir?: string) {
     if (customRootDir) {
       this.rootDir = path.resolve(customRootDir);
@@ -169,7 +197,24 @@ export class VaultStore {
         config: { ...DEFAULT_CONFIG, pcToken: crypto.randomBytes(16).toString('hex') },
       };
       writeJsonAtomic(this.vaultJsonPath, initial);
+      const stat = fs.statSync(this.vaultJsonPath);
+      this.cachedDb = initial;
+      this.cachedDbMtimeMs = stat.mtimeMs;
+      this.cachedDbSize = stat.size;
+      this.rebuildItemIndex(initial);
       return initial;
+    }
+
+    // Fast path: reuse parsed DB in RAM if vault.json mtime & size have not changed
+    if (this.cachedDb !== null) {
+      try {
+        const stat = fs.statSync(this.vaultJsonPath);
+        if (stat.mtimeMs === this.cachedDbMtimeMs && stat.size === this.cachedDbSize) {
+          return this.cachedDb;
+        }
+      } catch {
+        // fall through to re-read
+      }
     }
 
     const raw = fs.readFileSync(this.vaultJsonPath, 'utf8');
@@ -184,6 +229,16 @@ export class VaultStore {
       parsed.deletedDedupIds && typeof parsed.deletedDedupIds === 'object'
         ? parsed.deletedDedupIds
         : {};
+    try {
+      const stat = fs.statSync(this.vaultJsonPath);
+      this.cachedDbMtimeMs = stat.mtimeMs;
+      this.cachedDbSize = stat.size;
+    } catch {
+      this.cachedDbMtimeMs = -1;
+      this.cachedDbSize = -1;
+    }
+    this.cachedDb = parsed;
+    this.rebuildItemIndex(parsed);
     return parsed;
   }
 
@@ -200,6 +255,16 @@ export class VaultStore {
       db.deletedDedupIds = cleaned;
     }
     writeJsonAtomic(this.vaultJsonPath, db);
+    try {
+      const stat = fs.statSync(this.vaultJsonPath);
+      this.cachedDbMtimeMs = stat.mtimeMs;
+      this.cachedDbSize = stat.size;
+    } catch {
+      this.cachedDbMtimeMs = -1;
+      this.cachedDbSize = -1;
+    }
+    this.cachedDb = db;
+    this.rebuildItemIndex(db);
   }
 
   public checkAutoLock(): void {
@@ -260,6 +325,16 @@ export class VaultStore {
       },
     };
     writeJsonAtomic(this.vaultJsonPath, db);
+    try {
+      const stat = fs.statSync(this.vaultJsonPath);
+      this.cachedDbMtimeMs = stat.mtimeMs;
+      this.cachedDbSize = stat.size;
+    } catch {
+      this.cachedDbMtimeMs = -1;
+      this.cachedDbSize = -1;
+    }
+    this.cachedDb = db;
+    this.rebuildItemIndex(db);
 
     this.masterKey = masterKey;
     this.lastActivityAt = Date.now();
@@ -313,6 +388,13 @@ export class VaultStore {
       this.masterKey = null;
     }
     this.activeSessions.clear();
+    for (const handler of this.onLockHandlers) {
+      try {
+        handler();
+      } catch {
+        // ignore cache wipe errors
+      }
+    }
   }
 
   public validateBrowserSession(token: string | undefined | null): boolean {
@@ -325,13 +407,24 @@ export class VaultStore {
   }
 
   public validateCompanionAuth(token: string | undefined | null): boolean {
+    const envToken = (process.env.COMPANION_TOKEN || '').trim();
     const db = this.getDatabase();
-    const configuredPcToken = db.config.pcToken.trim();
+    const configuredPcToken = envToken || db.config.pcToken.trim();
     if (!configuredPcToken) {
       return true; // Optional pcToken not configured
     }
     if (!token) return false;
-    if (token === configuredPcToken) return true;
+    const providedBuf = Buffer.from(token, 'utf8');
+    const expectedBuf = Buffer.from(configuredPcToken, 'utf8');
+    if (providedBuf.length === expectedBuf.length && crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+      return true;
+    }
+    if (envToken && db.config.pcToken.trim()) {
+      const localBuf = Buffer.from(db.config.pcToken.trim(), 'utf8');
+      if (providedBuf.length === localBuf.length && crypto.timingSafeEqual(providedBuf, localBuf)) {
+        return true;
+      }
+    }
     return this.validateBrowserSession(token);
   }
 
