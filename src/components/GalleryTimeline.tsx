@@ -56,6 +56,7 @@ function MediaCardThumb({ item }: { item: MediaItem }) {
       alt={item.aiCaption || item.originalFilename}
       referrerPolicy="no-referrer"
       loading="lazy"
+      decoding="async"
       onError={() => setFailed(true)}
       className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
     />
