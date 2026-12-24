@@ -1,12 +1,13 @@
 import { spawn } from 'child_process';
 import crypto from 'crypto';
+import { once } from 'events';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { OtaReleaseInfo, PcBuildMeta, PcOtaStatusResponse, VaultConfig } from '../types/vault';
 import { resolveAppAssetPath } from './paths';
 
-export const DEFAULT_PC_OTA_SERVER_URL = 'https://maxxendata-ota.vercel.app';
+export const DEFAULT_PC_OTA_SERVER_URL = 'https://maxxendata-edge.maxxen-brain.workers.dev';
 export const DEFAULT_PC_VERSION_CODE = 100;
 export const DEFAULT_PC_VERSION_NAME = '1.0.0';
 
@@ -307,7 +308,8 @@ export class PcOtaUpdaterManager {
       const headers: Record<string, string> = {
         'User-Agent': `MAXXENDATA-PC/${current.versionName}`,
       };
-      if (otaCfg.otaAccessKey) {
+      // Only attach OTA access key when downloading from the configured feed origin itself
+      if (otaCfg.otaAccessKey && new URL(targetDownloadUrl).origin === new URL(baseOrigin).origin) {
         headers.Authorization = `Bearer ${otaCfg.otaAccessKey}`;
       }
 
@@ -324,7 +326,7 @@ export class PcOtaUpdaterManager {
 
       const expectedTotal = Number(resp.headers.get('content-length') || release.sizeBytes || 0);
       const hash = crypto.createHash('sha256');
-      const ws = fs.createWriteStream(partPath);
+      const ws = fs.createWriteStream(partPath, { highWaterMark: 1024 * 1024 });
       let received = 0;
 
       try {
@@ -335,9 +337,9 @@ export class PcOtaUpdaterManager {
           if (value && value.byteLength > 0) {
             const buf = Buffer.from(value);
             hash.update(buf);
-            await new Promise<void>((resolve, reject) => {
-              ws.write(buf, (err) => (err ? reject(err) : resolve()));
-            });
+            if (!ws.write(buf)) {
+              await once(ws, 'drain');
+            }
             received += buf.byteLength;
             if (expectedTotal > 0) {
               this.downloadProgress = Math.min(98, Math.max(1, Math.round((received * 100) / expectedTotal)));

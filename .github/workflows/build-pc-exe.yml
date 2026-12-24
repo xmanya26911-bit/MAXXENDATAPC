@@ -85,3 +85,23 @@ jobs:
           files: |
             release/MAXXENDATA-v${{ steps.meta.outputs.ver }}.exe
             release/release-meta-pc.json
+
+      - name: Mirror EXE to Cloudflare OTA CDN
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $endpoint = "https://maxxendata-edge.maxxen-brain.workers.dev/api/ota/sync?platform=pc"
+          for ($i = 1; $i -le 30; $i++) {
+            try {
+              $res = Invoke-RestMethod -Method Post -Uri $endpoint -TimeoutSec 60
+              Write-Host ("Step $i : status=$($res.status) nextChunk=$($res.nextChunk)/$($res.totalChunks) promoted=$($res.promoted)")
+              if ($res.status -eq "ready") {
+                Write-Host "PC EXE v$($res.versionName) is now READY on Cloudflare OTA CDN!"
+                exit 0
+              }
+            } catch {
+              Write-Warning "Step $i retryable error: $($_.Exception.Message)"
+              Start-Sleep -Seconds 2
+            }
+          }
+          Write-Warning "Cloudflare mirror still syncing; 5-min Cron Trigger will finish it automatically."

@@ -1,0 +1,40 @@
+CREATE TABLE IF NOT EXISTS ota_releases (
+  platform TEXT PRIMARY KEY,
+  version_code INTEGER NOT NULL,
+  version_name TEXT NOT NULL,
+  tag_name TEXT NOT NULL DEFAULT '',
+  file_name TEXT NOT NULL,
+  sha256 TEXT NOT NULL DEFAULT '',
+  size_bytes INTEGER NOT NULL,
+  commit_sha TEXT NOT NULL DEFAULT '',
+  release_notes TEXT NOT NULL DEFAULT '',
+  published_at TEXT NOT NULL DEFAULT '',
+  asset_id INTEGER NOT NULL DEFAULT 0,
+  chunk_size INTEGER NOT NULL,
+  total_chunks INTEGER NOT NULL,
+  ready_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ota_sync_jobs (
+  platform TEXT PRIMARY KEY,
+  version_code INTEGER NOT NULL,
+  version_name TEXT NOT NULL,
+  tag_name TEXT NOT NULL DEFAULT '',
+  file_name TEXT NOT NULL,
+  sha256 TEXT NOT NULL DEFAULT '',
+  size_bytes INTEGER NOT NULL,
+  commit_sha TEXT NOT NULL DEFAULT '',
+  release_notes TEXT NOT NULL DEFAULT '',
+  published_at TEXT NOT NULL DEFAULT '',
+  asset_id INTEGER NOT NULL DEFAULT 0,
+  download_url TEXT NOT NULL DEFAULT '',
+  chunk_size INTEGER NOT NULL,
+  total_chunks INTEGER NOT NULL,
+  next_chunk INTEGER NOT NULL DEFAULT 0,
+  received_bytes INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'downloading',
+  error_msg TEXT NOT NULL DEFAULT '',
+  started_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);

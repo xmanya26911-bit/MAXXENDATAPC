@@ -1,0 +1,28 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/configuration/schema.json",
+  "name": "maxxendata-edge",
+  "main": "dist/index.js",
+  "compatibility_date": "2026-12-24",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "maxxendata-vault-db",
+      "database_id": "222e8ec3-1faf-48a7-b77b-738baf4244eb"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "OTA_KV",
+      "id": "e15c59525b9647c2b8b5fd41bb29e1a4"
+    }
+  ]
+}

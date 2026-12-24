@@ -13,6 +13,10 @@ import {
  * Resolves a private GitHub Release asset (.apk or .exe) into a short-lived signed S3 redirect URL.
  * Redirecting avoids Vercel's 4.5 MB serverless body payload limit while keeping GITHUB_TOKEN strictly server-side.
  */
+const CF_OTA_BASE_URL = (process.env.CLOUDFLARE_OTA_URL || 'https://maxxendata-edge.maxxen-brain.workers.dev')
+  .trim()
+  .replace(/\/+$/, '');
+
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (req.method !== 'GET') {
     res.status(405).json({ error: 'Method not allowed' });
@@ -33,6 +37,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   }
 
   const platform = resolveOtaPlatform(req.query.platform);
+
+  // Prefer Cloudflare KV CDN binary directly for maximum download speed
+  try {
+    const cfCheck = await fetch(`${CF_OTA_BASE_URL}/api/ota/latest?platform=${platform}`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'MAXXENDATA-OTA-Vercel-Proxy' },
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (cfCheck.ok) {
+      const data = (await cfCheck.json()) as { downloadUrl?: string; mirrorStatus?: string };
+      if (data?.mirrorStatus === 'ready' && typeof data.downloadUrl === 'string' && data.downloadUrl.startsWith(CF_OTA_BASE_URL)) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-MXD-OTA-Source', 'cloudflare-kv');
+        res.redirect(302, data.downloadUrl);
+        return;
+      }
+    }
+  } catch {
+    // fallback to GitHub asset redirect only if Cloudflare check fails unexpectedly
+  }
+
   const repos = getRepoCandidatesForPlatform(cfg, platform);
   const ext = platform === 'pc' ? '.exe' : '.apk';
 

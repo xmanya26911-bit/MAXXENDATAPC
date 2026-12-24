@@ -32,7 +32,7 @@ export function OtaUpdateModal({ status, onDismiss, onInstall }: OtaUpdateModalP
             />
             <div>
               <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-white">
-                Vercel OTA Update
+                Cloudflare Fast OTA
               </span>
               <h2 id="ota-update-title" className="text-base font-semibold text-white mt-1">
                 Update Available: v{release.versionName}

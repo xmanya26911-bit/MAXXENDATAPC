@@ -11,6 +11,35 @@ import {
   type ReleaseMetaJson,
 } from '../lib/releaseParser.js';
 
+const CF_OTA_BASE_URL = (process.env.CLOUDFLARE_OTA_URL || 'https://maxxendata-edge.maxxen-brain.workers.dev')
+  .trim()
+  .replace(/\/+$/, '');
+
+async function fetchCloudflareReadyRelease(platform: 'android' | 'pc'): Promise<Record<string, unknown> | null> {
+  try {
+    const resp = await fetch(`${CF_OTA_BASE_URL}/api/ota/latest?platform=${platform}`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'MAXXENDATA-OTA-Vercel-Proxy' },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as Record<string, unknown>;
+    if (typeof data?.versionCode === 'number' && typeof data?.downloadUrl === 'string' && data.mirrorStatus === 'ready') {
+      return data;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function triggerCloudflareSyncInBackground(platform: 'android' | 'pc'): void {
+  void fetch(`${CF_OTA_BASE_URL}/api/ota/sync?platform=${platform}`, {
+    method: 'POST',
+    headers: { 'User-Agent': 'MAXXENDATA-OTA-Vercel-Proxy' },
+    signal: AbortSignal.timeout(4_000),
+  }).catch(() => undefined);
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (req.method !== 'GET') {
     res.status(405).json({ error: 'Method not allowed' });
@@ -31,69 +60,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   }
 
   const platform = resolveOtaPlatform(req.query.platform);
-  const repos = getRepoCandidatesForPlatform(cfg, platform);
-  const preferredMetaName = platform === 'pc' ? 'release-meta-pc.json' : 'release-meta.json';
 
-  try {
-    let matchedRepo = '';
-    let matchedRelease: GitHubRelease | null = null;
-    let lastErrorStatus = 404;
-    let lastErrorDetail = '';
-
-    for (const repoName of repos) {
-      const releasesUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(repoName)}/releases?per_page=15`;
-      const ghResp = await fetch(releasesUrl, {
-        headers: buildGitHubHeaders(cfg.token),
-      });
-
-      if (!ghResp.ok) {
-        lastErrorStatus = ghResp.status === 404 ? 404 : 502;
-        lastErrorDetail = (await ghResp.text()).slice(0, 200);
-        continue;
-      }
-
-      const releases = (await ghResp.json()) as GitHubRelease[];
-      const release = pickLatestReleaseForPlatform(releases, platform);
-      if (release) {
-        matchedRepo = repoName;
-        matchedRelease = release;
-        break;
-      }
-    }
-
-    if (!matchedRelease) {
-      res.status(lastErrorStatus === 502 && !matchedRepo ? 502 : 404).json({
-        error:
-          platform === 'pc'
-            ? 'No published Windows PC .exe release found yet.'
-            : 'No published APK release found yet.',
-        detail: lastErrorDetail || undefined,
-      });
-      return;
-    }
-
-    let meta: ReleaseMetaJson | null = null;
-    const metaAsset =
-      matchedRelease.assets.find((a) => a.name === preferredMetaName) ||
-      matchedRelease.assets.find((a) => a.name === 'release-meta.json');
-    if (metaAsset) {
-      const metaResp = await fetch(metaAsset.url, {
-        headers: buildGitHubHeaders(cfg.token, 'application/octet-stream'),
-      });
-      if (metaResp.ok) {
-        meta = (await metaResp.json()) as ReleaseMetaJson;
-      }
-    }
-
-    const proto = String(req.headers['x-forwarded-proto'] || 'https');
-    const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost');
-    const originUrl = `${proto}://${host}`;
-    const qKey = typeof req.query.key === 'string' ? req.query.key : undefined;
-
-    res.status(200).json(buildOtaLatestPayload(matchedRelease, meta, originUrl, qKey, platform));
-  } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : `Failed to resolve latest ${platform} release.`,
-    });
+  // Strict Cloudflare-ready gate: only advertise releases after Cloudflare finishes mirroring them.
+  const cfReady = await fetchCloudflareReadyRelease(platform);
+  if (cfReady) {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('X-MXD-OTA-Source', 'cloudflare-kv');
+    res.status(200).json(cfReady);
+    return;
   }
+
+  // Not yet mirrored on Cloudflare -> kick off sync right now and withhold un-mirrored GitHub release.
+  triggerCloudflareSyncInBackground(platform);
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(404).json({
+    error: `Latest ${platform} release is still syncing to Cloudflare CDN. Please try again in a moment.`,
+    mirrorStatus: 'syncing',
+    cdnProvider: 'cloudflare-kv',
+  });
 }
