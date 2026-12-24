@@ -7,7 +7,6 @@ import {
   RefreshCw,
   Save,
   Shield,
-  Sparkles,
   UploadCloud,
 } from 'lucide-react';
 import {
@@ -20,7 +19,6 @@ import {
   saveSettings,
   syncPendingToHF,
   syncWithEdgeD1,
-  testAiConnection,
   type EdgeSyncStatus,
 } from '../api/vaultClient';
 import type { PcOtaStatusResponse, VaultHealth } from '../types/vault';
@@ -53,12 +51,6 @@ export function SyncSettingsView({
   const [hfSecretKey, setHfSecretKey] = useState('');
   const [hasHfSecretKey, setHasHfSecretKey] = useState(false);
 
-  const [aiEnabled, setAiEnabled] = useState(true);
-  const [aiApiBaseUrl, setAiApiBaseUrl] = useState('https://api.bluesminds.com/v1');
-  const [aiModel, setAiModel] = useState('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
-  const [aiApiKey, setAiApiKey] = useState('');
-  const [hasAiApiKey, setHasAiApiKey] = useState(false);
-
   const [otaServerUrl, setOtaServerUrl] = useState('https://maxxendata-ota.vercel.app');
   const [otaAccessKey, setOtaAccessKey] = useState('');
   const [hasOtaAccessKey, setHasOtaAccessKey] = useState(false);
@@ -85,10 +77,6 @@ export function SyncSettingsView({
         setHfRegion(res.config.hfRegion || 'us-east-1');
         setHfAccessKey(res.config.hfAccessKey);
         setHasHfSecretKey(res.config.hasHfSecretKey);
-        setAiEnabled(res.config.aiEnabled !== false);
-        setAiApiBaseUrl(res.config.aiApiBaseUrl || 'https://api.bluesminds.com/v1');
-        setAiModel(res.config.aiModel || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
-        setHasAiApiKey(Boolean(res.config.hasAiApiKey));
         setOtaServerUrl(res.config.otaServerUrl || 'https://maxxendata-ota.vercel.app');
         setHasOtaAccessKey(Boolean(res.config.hasOtaAccessKey));
         setAutoCheckUpdates(res.config.autoCheckUpdates !== false);
@@ -119,10 +107,6 @@ export function SyncSettingsView({
         githubRepo: '',
         githubBranch: 'main',
         githubManifestPath: 'manifest.enc',
-        aiEnabled,
-        aiApiBaseUrl,
-        aiModel,
-        ...(aiApiKey ? { aiApiKey } : {}),
         otaServerUrl,
         ...(otaAccessKey ? { otaAccessKey } : {}),
         autoCheckUpdates,
@@ -135,10 +119,6 @@ export function SyncSettingsView({
         setHasHfSecretKey(true);
         setHfSecretKey('');
       }
-      if (aiApiKey) {
-        setHasAiApiKey(true);
-        setAiApiKey('');
-      }
       if (otaAccessKey) {
         setHasOtaAccessKey(true);
         setOtaAccessKey('');
@@ -148,7 +128,7 @@ export function SyncSettingsView({
         setEdgeToken('');
       }
       fetchEdgeSyncStatus().then((r) => setEdgeStatus(r.status)).catch(() => {});
-      setFeedback({ type: 'ok', text: 'Sync, security, AI Studio & OTA settings saved to vault database.' });
+      setFeedback({ type: 'ok', text: 'Sync, security & OTA settings saved to vault database.' });
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Failed to save settings.' });
     } finally {
@@ -386,87 +366,6 @@ export function SyncSettingsView({
             </div>
           </section>
         </div>
-
-        {/* AI Studio Engine (Nemotron Omni Vision & Memories Director) */}
-        <section className="glass-card p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <Sparkles className="w-5 h-5 text-white" />
-              <div>
-                <h3 className="text-base font-semibold text-white">
-                  AI Memories &amp; Vision Studio (Nemotron 3 Nano Omni)
-                </h3>
-                <p className="text-xs text-zinc-400">
-                  Stores your OpenAI-compatible vision key strictly inside D:\MAXXENDATA\db\vault.json and shares it via QR pairing.
-                </p>
-              </div>
-            </div>
-            <label className="inline-flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={aiEnabled}
-                onChange={(e) => setAiEnabled(e.target.checked)}
-                className="rounded border-white/20 bg-black accent-white"
-              />
-              <span>Enable AI Vision</span>
-            </label>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="ai-base-url" className="block text-xs text-zinc-400 mb-1">API Base URL</label>
-              <input
-                id="ai-base-url"
-                type="url"
-                value={aiApiBaseUrl}
-                onChange={(e) => setAiApiBaseUrl(e.target.value)}
-                placeholder="https://api.bluesminds.com/v1"
-                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
-              />
-            </div>
-            <div>
-              <label htmlFor="ai-model" className="block text-xs text-zinc-400 mb-1">Vision Model ID</label>
-              <input
-                id="ai-model"
-                type="text"
-                value={aiModel}
-                onChange={(e) => setAiModel(e.target.value)}
-                placeholder="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
-                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-col sm:flex-row gap-3 items-end">
-            <div className="flex-1 w-full">
-              <label htmlFor="ai-api-key" className="block text-xs text-zinc-400 mb-1">
-                API Key {hasAiApiKey ? '(saved — enter new to replace)' : ''}
-              </label>
-              <input
-                id="ai-api-key"
-                type="password"
-                value={aiApiKey}
-                onChange={(e) => setAiApiKey(e.target.value)}
-                placeholder={hasAiApiKey ? '••••••••••••••••' : 'sk-...'}
-                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
-              />
-            </div>
-            <button
-              type="button"
-              disabled={busyAction !== null}
-              onClick={() =>
-                runAction('ai-test', async () => {
-                  const res = await testAiConnection();
-                  return `Nemotron connected: ${res.model} (${res.latencyMs}ms)`;
-                })
-              }
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-4 py-2 text-xs font-medium text-white hover:bg-white/20 disabled:opacity-50 cursor-pointer shrink-0"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{busyAction === 'ai-test' ? 'Testing…' : 'Test AI Connection'}</span>
-            </button>
-          </div>
-        </section>
 
         {/* Cloudflare Edge D1 & Render Backup (5-min Keep-Alive) */}
         <section className="glass-card p-6 space-y-4">
