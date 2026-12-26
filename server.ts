@@ -857,7 +857,6 @@ app.put('/api/settings', requireBrowserUnlocked, (req: Request, res: Response) =
 
     store.saveDatabase(db);
     triggerAutoHfDiscovery(store);
-    syncWithEdgeD1(store).catch(() => {});
     res.json({ ok: true, health: store.getHealth() });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid settings.' });
@@ -1439,9 +1438,10 @@ app.get('/api/sync/edge/status', requireBrowserUnlocked, (_req: Request, res: Re
   res.json({ status: getEdgeSyncStatus(store), health: store.getHealth() });
 });
 
-app.post('/api/sync/edge', requireBrowserUnlocked, async (_req: Request, res: Response) => {
+app.post('/api/sync/edge', requireBrowserUnlocked, async (req: Request, res: Response) => {
   try {
-    const status = await syncWithEdgeD1(store);
+    const syncHf = Boolean(req.body?.syncHf);
+    const status = await syncWithEdgeD1(store, { syncHf });
     res.json({ ok: !status.lastError, status, health: store.getHealth() });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Edge D1 sync failed.' });

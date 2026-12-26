@@ -5,13 +5,13 @@
  * - Encrypted `.mxd` blobs & `.thumb.mxd` thumbnails remain in Hugging Face S3.
  * - Master Passphrase / Master Key NEVER leave the user's devices.
  * - Metadata, dedup checks, tombstones, AI sync, and profile sync run in D1 (APAC).
- * - Automatic 5-minute Cron Trigger:
- *   1. Pings `RENDER_BACKUP_URL/api/health` so Render free tier never hits its 15-min sleep.
- *   2. Syncs any new encrypted `.mxd` keys from Hugging Face S3 into D1 (when `HF_*` secrets are set).
+ * - No scheduled cron triggers: OTA mirroring is triggered directly by GitHub Actions,
+ *   and D1 writes are strictly diffed so unchanged rows incur zero D1 write operations.
  */
 
 export interface Env {
   DB: D1Database;
+  OTA_KV?: KVNamespace;
   COMPANION_TOKEN: string;
   RENDER_BACKUP_URL?: string;
   HF_ENDPOINT?: string;
@@ -21,6 +21,80 @@ export interface Env {
   HF_ACCESS_KEY?: string;
   HF_SECRET_KEY?: string;
 }
+
+type OtaPlatform = 'android' | 'pc';
+
+interface OtaReleaseRow {
+  platform: OtaPlatform;
+  version_code: number;
+  version_name: string;
+  tag_name: string;
+  file_name: string;
+  sha256: string;
+  size_bytes: number;
+  commit_sha: string;
+  release_notes: string;
+  published_at: string;
+  asset_id: number;
+  chunk_size: number;
+  total_chunks: number;
+  ready_at: number;
+  updated_at: number;
+}
+
+interface OtaSyncJobRow {
+  platform: OtaPlatform;
+  version_code: number;
+  version_name: string;
+  tag_name: string;
+  file_name: string;
+  sha256: string;
+  size_bytes: number;
+  commit_sha: string;
+  release_notes: string;
+  published_at: string;
+  asset_id: number;
+  download_url: string;
+  chunk_size: number;
+  total_chunks: number;
+  next_chunk: number;
+  received_bytes: number;
+  status: 'downloading' | 'ready' | 'failed';
+  error_msg: string;
+  started_at: number;
+  updated_at: number;
+}
+
+interface GhAssetLite {
+  id: number;
+  name: string;
+  size: number;
+  url: string;
+  browser_download_url?: string;
+}
+
+interface GhReleaseLite {
+  tag_name: string;
+  body?: string;
+  draft: boolean;
+  published_at?: string;
+  assets: GhAssetLite[];
+}
+
+const OTA_CHUNK_SIZE = 16 * 1024 * 1024; // 16 MiB (safe under 25 MiB KV cap & 128 MB RAM)
+const OTA_MAX_FILE_BYTES = 300 * 1024 * 1024;
+const OTA_GITHUB_OWNER = 'xmanya26911-bit';
+const OTA_REPOS: Record<OtaPlatform, string> = {
+  android: 'MAXXENDATA',
+  pc: 'MAXXENDATAPC',
+};
+const OTA_ALLOWED_HOSTS = new Set([
+  'api.github.com',
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'maxxendata-ota.vercel.app',
+]);
 
 interface MediaRow {
   dedup_id: string;
@@ -106,11 +180,30 @@ interface KeepAliveStatus {
 const DEDUP_RE = /^[a-z0-9_-]{8,128}$/i;
 const encoder = new TextEncoder();
 
+// Short isolate-level memo caches for public metadata endpoints (eliminates redundant D1 round-trips on bursts).
+const HEALTH_CACHE_TTL_MS = 15_000;
+const OTA_LATEST_CACHE_TTL_MS = 30_000;
+const OTA_STATUS_CACHE_TTL_MS = 15_000;
+let cachedHealth: { json: string; expiresAt: number } | null = null;
+const cachedOtaLatest = new Map<string, { json: string; status: number; expiresAt: number }>();
+let cachedOtaStatus: { json: string; expiresAt: number } | null = null;
+
+function invalidateHealthCache(): void {
+  cachedHealth = null;
+}
+
+function invalidateOtaCaches(): void {
+  cachedOtaLatest.clear();
+  cachedOtaStatus = null;
+  cachedHealth = null;
+}
+
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-None-Match',
-  'Access-Control-Expose-Headers': 'ETag',
+  'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-None-Match, Range',
+  'Access-Control-Expose-Headers':
+    'ETag, Accept-Ranges, Content-Range, Content-Length, X-MXD-OTA-Source, X-MXD-OTA-Cache',
 };
 
 function jsonResponse(
@@ -295,6 +388,7 @@ async function syncHfBucketToD1(env: Env): Promise<{
   configured: boolean;
   scanned: number;
   inserted: number;
+  updated: number;
   skippedExisting: number;
   errors: string[];
   updatedAt: number;
@@ -304,6 +398,7 @@ async function syncHfBucketToD1(env: Env): Promise<{
       configured: false,
       scanned: 0,
       inserted: 0,
+      updated: 0,
       skippedExisting: 0,
       errors: [],
       updatedAt: await getTimelineUpdatedAt(env.DB),
@@ -343,14 +438,18 @@ async function syncHfBucketToD1(env: Env): Promise<{
     if (!token) break;
   }
 
-  // Optionally fetch thumbs/ sizes so D1 knows thumb presence
+  // Paginate ListObjectsV2 for thumbs/ so vaults > 1,000 items stay accurate
   const thumbPrefix = prefixClean ? `${prefixClean}/thumbs/` : 'thumbs/';
-  const tResp = await signedHfFetch(env, 'GET', '', {
-    'list-type': '2',
-    prefix: thumbPrefix,
-    'max-keys': '1000',
-  }).catch(() => null);
-  if (tResp && tResp.ok) {
+  let thumbToken = '';
+  for (let page = 0; page < 15; page++) {
+    const tqp: Record<string, string> = {
+      'list-type': '2',
+      prefix: thumbPrefix,
+      'max-keys': '1000',
+    };
+    if (thumbToken) tqp['continuation-token'] = thumbToken;
+    const tResp = await signedHfFetch(env, 'GET', '', tqp).catch(() => null);
+    if (!tResp || !tResp.ok) break;
     const tXml = await tResp.text();
     const tBlocks = tXml.match(/<Contents>[\s\S]*?<\/Contents>/gi) || [];
     for (const blk of tBlocks) {
@@ -362,18 +461,41 @@ async function syncHfBucketToD1(env: Env): Promise<{
         thumbMap.set(dedupId, Number(extractXmlTag(blk, 'Size') || 0) || 0);
       }
     }
+    const tTrunc = extractXmlTag(tXml, 'IsTruncated').toLowerCase() === 'true';
+    thumbToken = tTrunc ? decodeXmlEntities(extractXmlTag(tXml, 'NextContinuationToken')) : '';
+    if (!thumbToken) break;
   }
 
-  const [existingRes, tombRes] = await Promise.all([
-    env.DB.prepare('SELECT dedup_id FROM media_items').all<{ dedup_id: string }>(),
+  const [existingRes, tombRes, cachedCountRow] = await Promise.all([
+    env.DB.prepare(
+      'SELECT dedup_id, hf_synced, encrypted_size_bytes, thumb_size_bytes, trashed_at FROM media_items'
+    ).all<{
+      dedup_id: string;
+      hf_synced: number;
+      encrypted_size_bytes: number;
+      thumb_size_bytes: number;
+      trashed_at: number | null;
+    }>(),
     env.DB.prepare('SELECT dedup_id FROM deleted_tombstones').all<{ dedup_id: string }>(),
+    env.DB.prepare("SELECT value FROM vault_meta WHERE key = 'item_count'").first<{
+      value: string;
+    }>(),
   ]);
-  const existingSet = new Set((existingRes.results || []).map((r) => r.dedup_id.toLowerCase()));
+  const existingMap = new Map<
+    string,
+    { hf_synced: number; encrypted_size_bytes: number; thumb_size_bytes: number; trashed_at: number | null }
+  >();
+  let activeCount = 0;
+  for (const r of existingRes.results || []) {
+    existingMap.set(r.dedup_id.toLowerCase(), r);
+    if (r.trashed_at === null) activeCount++;
+  }
   const tombSet = new Set((tombRes.results || []).map((r) => r.dedup_id.toLowerCase()));
 
   const now = Date.now();
   const stmts: D1PreparedStatement[] = [];
   let inserted = 0;
+  let updated = 0;
   let skippedExisting = 0;
 
   for (const b of blobs) {
@@ -381,12 +503,25 @@ async function syncHfBucketToD1(env: Env): Promise<{
       skippedExisting++;
       continue;
     }
-    if (existingSet.has(b.dedupId)) {
+    const existing = existingMap.get(b.dedupId);
+    if (existing) {
+      const thumbSize = thumbMap.get(b.dedupId) ?? 0;
+      const nextEnc = Math.max(existing.encrypted_size_bytes, b.size);
+      const nextThumb = Math.max(existing.thumb_size_bytes, thumbSize);
+      if (
+        existing.hf_synced === 1 &&
+        nextEnc === existing.encrypted_size_bytes &&
+        nextThumb === existing.thumb_size_bytes
+      ) {
+        skippedExisting++;
+        continue;
+      }
       stmts.push(
         env.DB.prepare(
-          'UPDATE media_items SET hf_synced = 1, encrypted_size_bytes = MAX(encrypted_size_bytes, ?), thumb_size_bytes = MAX(thumb_size_bytes, ?) WHERE dedup_id = ?'
-        ).bind(b.size, thumbMap.get(b.dedupId) ?? 0, b.dedupId)
+          'UPDATE media_items SET hf_synced = 1, encrypted_size_bytes = ?, thumb_size_bytes = ? WHERE dedup_id = ?'
+        ).bind(nextEnc, nextThumb, b.dedupId)
       );
+      updated++;
       skippedExisting++;
       continue;
     }
@@ -414,30 +549,41 @@ async function syncHfBucketToD1(env: Env): Promise<{
       )
     );
     inserted++;
+    activeCount++;
   }
 
   for (let i = 0; i < stmts.length; i += 80) {
     await env.DB.batch(stmts.slice(i, i + 80));
   }
 
-  const finalMeta: D1PreparedStatement[] = [
-    env.DB.prepare(
-      "INSERT INTO vault_meta (key, value, updated_at) VALUES ('hf_last_sync_at', ?, ?) " +
-        'ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
-    ).bind(String(now), now),
-  ];
+  const finalMeta: D1PreparedStatement[] = [];
+  if (inserted > 0 || updated > 0) {
+    finalMeta.push(
+      env.DB.prepare(
+        "INSERT INTO vault_meta (key, value, updated_at) VALUES ('hf_last_sync_at', ?, ?) " +
+          'ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      ).bind(String(now), now)
+    );
+  }
+  if (inserted > 0 || !cachedCountRow) {
+    finalMeta.push(setItemCountStmt(env.DB, activeCount, now));
+  }
   if (inserted > 0) {
     finalMeta.push(touchTimelineStmt(env.DB, now));
   }
-  await env.DB.batch(finalMeta);
+  if (finalMeta.length > 0) {
+    await env.DB.batch(finalMeta);
+    invalidateHealthCache();
+  }
 
   return {
     configured: true,
     scanned: blobs.length,
     inserted,
+    updated,
     skippedExisting,
     errors,
-    updatedAt: now,
+    updatedAt: inserted > 0 ? now : await getTimelineUpdatedAt(env.DB),
   };
 }
 
@@ -584,6 +730,20 @@ function rowToTimelineItem(row: MediaRow) {
   };
 }
 
+async function getVaultMetaMap(db: D1Database, keys: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (keys.length === 0) return out;
+  const placeholders = keys.map(() => '?').join(',');
+  const res = await db
+    .prepare(`SELECT key, value FROM vault_meta WHERE key IN (${placeholders})`)
+    .bind(...keys)
+    .all<{ key: string; value: string }>();
+  for (const r of res.results || []) {
+    out.set(r.key, r.value);
+  }
+  return out;
+}
+
 async function getTimelineUpdatedAt(db: D1Database): Promise<number> {
   const row = await db
     .prepare("SELECT value FROM vault_meta WHERE key = 'timeline_updated_at'")
@@ -599,6 +759,33 @@ function touchTimelineStmt(db: D1Database, ts: number): D1PreparedStatement {
         'ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     )
     .bind(String(ts), ts);
+}
+
+function setItemCountStmt(db: D1Database, count: number, ts: number): D1PreparedStatement {
+  const safe = Math.max(0, Math.round(count));
+  return db
+    .prepare(
+      "INSERT INTO vault_meta (key, value, updated_at) VALUES ('item_count', ?, ?) " +
+        'ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+    )
+    .bind(String(safe), ts);
+}
+
+async function getCachedItemCount(db: D1Database): Promise<number> {
+  const row = await db
+    .prepare("SELECT value FROM vault_meta WHERE key = 'item_count'")
+    .first<{ value: string }>();
+  if (row) {
+    const n = Number(row.value);
+    if (Number.isFinite(n) && n >= 0) return Math.round(n);
+  }
+  // One-time fallback seed if item_count key has not been populated yet.
+  const countRow = await db
+    .prepare('SELECT COUNT(*) AS cnt FROM media_items WHERE trashed_at IS NULL')
+    .first<{ cnt: number }>();
+  const cnt = countRow?.cnt ?? 0;
+  await setItemCountStmt(db, cnt, Date.now()).run();
+  return cnt;
 }
 
 async function deleteEverywhere(
@@ -618,19 +805,56 @@ async function deleteEverywhere(
     return { deletedCount: 0, hfDeletedCount: 0, deletedDedupIds: [], hfErrors: [] };
   }
 
+  // Diff against existing tombstones and media_items so repeated delete-batch calls write 0 rows.
+  const existingTombSet = new Set<string>();
+  const existingMediaMap = new Map<string, { trashed_at: number | null }>();
+  for (let i = 0; i < cleanIds.length; i += 80) {
+    const slice = cleanIds.slice(i, i + 80);
+    const placeholders = slice.map(() => '?').join(',');
+    const [tRes, mRes] = await Promise.all([
+      env.DB.prepare(`SELECT dedup_id FROM deleted_tombstones WHERE dedup_id IN (${placeholders})`)
+        .bind(...slice)
+        .all<{ dedup_id: string }>(),
+      env.DB.prepare(
+        `SELECT dedup_id, trashed_at FROM media_items WHERE dedup_id IN (${placeholders})`
+      )
+        .bind(...slice)
+        .all<{ dedup_id: string; trashed_at: number | null }>(),
+    ]);
+    for (const r of tRes.results || []) existingTombSet.add(r.dedup_id.toLowerCase());
+    for (const r of mRes.results || []) existingMediaMap.set(r.dedup_id.toLowerCase(), r);
+  }
+
   const now = Date.now();
   const stmts: D1PreparedStatement[] = [];
+  let activeRemoved = 0;
+  let mutated = false;
   for (const id of cleanIds) {
-    stmts.push(
-      env.DB.prepare(
-        'INSERT INTO deleted_tombstones (dedup_id, deleted_at) VALUES (?, ?) ' +
-          'ON CONFLICT(dedup_id) DO UPDATE SET deleted_at = excluded.deleted_at'
-      ).bind(id, now)
-    );
-    stmts.push(env.DB.prepare('DELETE FROM media_items WHERE dedup_id = ?').bind(id));
+    if (!existingTombSet.has(id)) {
+      stmts.push(
+        env.DB.prepare(
+          'INSERT INTO deleted_tombstones (dedup_id, deleted_at) VALUES (?, ?) ' +
+            'ON CONFLICT(dedup_id) DO UPDATE SET deleted_at = excluded.deleted_at'
+        ).bind(id, now)
+      );
+      mutated = true;
+    }
+    const existingMedia = existingMediaMap.get(id);
+    if (existingMedia) {
+      stmts.push(env.DB.prepare('DELETE FROM media_items WHERE dedup_id = ?').bind(id));
+      if (existingMedia.trashed_at === null) activeRemoved++;
+      mutated = true;
+    }
   }
-  stmts.push(touchTimelineStmt(env.DB, now));
-  await env.DB.batch(stmts);
+  if (mutated) {
+    stmts.push(touchTimelineStmt(env.DB, now));
+    if (activeRemoved > 0) {
+      const currentCount = await getCachedItemCount(env.DB);
+      stmts.push(setItemCountStmt(env.DB, currentCount - activeRemoved, now));
+    }
+    await env.DB.batch(stmts);
+    invalidateHealthCache();
+  }
 
   const thumbCache = (caches as unknown as { default?: Cache }).default;
   if (thumbCache) {
@@ -669,14 +893,583 @@ async function deleteEverywhere(
   };
 }
 
+function resolveOtaPlatform(raw: string | null | undefined): OtaPlatform {
+  const val = String(raw || '').trim().toLowerCase();
+  return val === 'pc' || val === 'win' || val === 'windows' || val === 'exe' ? 'pc' : 'android';
+}
+
+function otaChunkKey(platform: OtaPlatform, versionCode: number, idx: number): string {
+  return `ota/${platform}/${versionCode}/${idx}`;
+}
+
+function otaChunkCacheReq(platform: OtaPlatform, versionCode: number, idx: number): Request {
+  return new Request(`https://cache.maxxendata.internal/ota/${platform}/${versionCode}/${idx}`);
+}
+
+function isAllowedOtaHost(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && OTA_ALLOWED_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function parseVersionCodeFallback(tagName: string, body = ''): number {
+  const codeMatch = /versionCode[:=\s]+(\d+)/i.exec(body);
+  if (codeMatch) return Number(codeMatch[1]);
+  const parts = tagName.replace(/^(pc-)?v/i, '').split('.').map((n) => parseInt(n, 10));
+  if (parts.length === 3 && parts.every((n) => Number.isFinite(n) && n >= 0)) {
+    return parts[0] * 10000 + parts[1] * 100 + parts[2];
+  }
+  return 1;
+}
+
+function otaRowToPayload(row: OtaReleaseRow, origin: string) {
+  const dlUrl = `${origin.replace(/\/+$/, '')}/api/ota/download?platform=${row.platform}&versionCode=${row.version_code}`;
+  return {
+    platform: row.platform,
+    versionCode: row.version_code,
+    versionName: row.version_name,
+    sha256: row.sha256,
+    sizeBytes: row.size_bytes,
+    fileName: row.file_name,
+    apkName: row.file_name,
+    ...(row.platform === 'pc' ? { exeName: row.file_name } : {}),
+    assetId: row.asset_id,
+    tagName: row.tag_name,
+    releaseNotes: row.release_notes,
+    publishedAt: row.published_at,
+    commitSha: row.commit_sha,
+    downloadUrl: dlUrl,
+    cdnProvider: 'cloudflare-kv',
+    mirrorStatus: 'ready',
+    readyAt: row.ready_at,
+  };
+}
+
+async function resolveSignedOtaUrl(sourceUrl: string): Promise<string> {
+  if (!isAllowedOtaHost(sourceUrl)) {
+    throw new Error('Blocked disallowed OTA host.');
+  }
+  const resp = await fetch(sourceUrl, {
+    method: 'GET',
+    headers: { 'User-Agent': 'MAXXENDATA-Edge-OTA-Mirror/1.0' },
+    redirect: 'manual',
+  });
+  const loc = resp.headers.get('location');
+  if ((resp.status === 301 || resp.status === 302 || resp.status === 307 || resp.status === 308) && loc) {
+    if (!isAllowedOtaHost(loc)) {
+      throw new Error('Blocked disallowed OTA redirect target.');
+    }
+    return loc;
+  }
+  if (resp.ok) {
+    // Cancel body immediately; URL itself accepts direct Range GET
+    resp.body?.cancel().catch(() => undefined);
+    return sourceUrl;
+  }
+  throw new Error(`Failed to resolve signed OTA asset URL (HTTP ${resp.status}).`);
+}
+
+async function fetchLatestGithubOtaMeta(platform: OtaPlatform): Promise<{
+  versionCode: number;
+  versionName: string;
+  tagName: string;
+  fileName: string;
+  sha256: string;
+  sizeBytes: number;
+  commitSha: string;
+  releaseNotes: string;
+  publishedAt: string;
+  assetId: number;
+  sourceUrl: string;
+} | null> {
+  const repo = OTA_REPOS[platform];
+  const ext = platform === 'pc' ? '.exe' : '.apk';
+  const metaName = platform === 'pc' ? 'release-meta-pc.json' : 'release-meta.json';
+  const ghResp = await fetch(
+    `https://api.github.com/repos/${OTA_GITHUB_OWNER}/${repo}/releases?per_page=10`,
+    {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'MAXXENDATA-Edge-OTA-Mirror/1.0',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+    }
+  );
+  if (!ghResp.ok) {
+    throw new Error(`GitHub releases API HTTP ${ghResp.status} for ${repo}`);
+  }
+  const releases = (await ghResp.json()) as GhReleaseLite[];
+  const matched = releases.find(
+    (rel) => !rel.draft && rel.assets?.some((a) => a.name.toLowerCase().endsWith(ext))
+  );
+  if (!matched) return null;
+
+  const binAsset = matched.assets.find((a) => a.name.toLowerCase().endsWith(ext))!;
+  let meta: {
+    versionCode?: number;
+    versionName?: string;
+    sha256?: string;
+    sizeBytes?: number;
+    commitSha?: string;
+    releaseNotes?: string;
+  } | null = null;
+
+  const metaAsset =
+    matched.assets.find((a) => a.name === metaName) ||
+    matched.assets.find((a) => a.name === 'release-meta.json');
+  if (metaAsset?.browser_download_url && isAllowedOtaHost(metaAsset.browser_download_url)) {
+    const mResp = await fetch(metaAsset.browser_download_url, {
+      headers: { 'User-Agent': 'MAXXENDATA-Edge-OTA-Mirror/1.0' },
+      redirect: 'follow',
+    }).catch(() => null);
+    if (mResp && mResp.ok) {
+      meta = (await mResp.json().catch(() => null)) as typeof meta;
+    }
+  }
+
+  const sizeBytes = Number(meta?.sizeBytes || binAsset.size || 0);
+  if (!sizeBytes || sizeBytes > OTA_MAX_FILE_BYTES) {
+    throw new Error(`Invalid or oversized OTA binary (${sizeBytes} bytes).`);
+  }
+
+  const sourceUrl =
+    binAsset.browser_download_url && isAllowedOtaHost(binAsset.browser_download_url)
+      ? binAsset.browser_download_url
+      : `https://maxxendata-ota.vercel.app/api/download?assetId=${binAsset.id}${platform === 'pc' ? '&platform=pc' : ''}`;
+
+  return {
+    versionCode:
+      typeof meta?.versionCode === 'number' && meta.versionCode > 0
+        ? meta.versionCode
+        : parseVersionCodeFallback(matched.tag_name, matched.body),
+    versionName: String(meta?.versionName || matched.tag_name.replace(/^(pc-)?v/i, '') || '1.0').trim(),
+    tagName: matched.tag_name,
+    fileName: binAsset.name,
+    sha256: String(meta?.sha256 || '').trim().toLowerCase(),
+    sizeBytes,
+    commitSha: String(meta?.commitSha || '').trim(),
+    releaseNotes: String(meta?.releaseNotes || matched.body || '').trim(),
+    publishedAt: matched.published_at || new Date().toISOString(),
+    assetId: binAsset.id,
+    sourceUrl,
+  };
+}
+
+async function cleanupOldOtaChunks(
+  env: Env,
+  platform: OtaPlatform,
+  oldVersionCode: number,
+  oldTotalChunks: number
+): Promise<void> {
+  if (!env.OTA_KV || oldVersionCode <= 0 || oldTotalChunks <= 0) return;
+  const edgeCache = (caches as unknown as { default?: Cache }).default;
+  const tasks: Promise<unknown>[] = [];
+  for (let i = 0; i < oldTotalChunks; i++) {
+    tasks.push(env.OTA_KV.delete(otaChunkKey(platform, oldVersionCode, i)));
+    if (edgeCache) {
+      tasks.push(edgeCache.delete(otaChunkCacheReq(platform, oldVersionCode, i)));
+    }
+  }
+  await Promise.allSettled(tasks);
+}
+
+async function syncOtaPlatform(
+  env: Env,
+  platform: OtaPlatform,
+  ctx?: ExecutionContext
+): Promise<Record<string, unknown>> {
+  if (!env.OTA_KV) {
+    return { ok: false, platform, status: 'no-kv', error: 'OTA_KV binding is not configured.' };
+  }
+
+  const [readyRow, existingJob] = await Promise.all([
+    env.DB.prepare('SELECT * FROM ota_releases WHERE platform = ?')
+      .bind(platform)
+      .first<OtaReleaseRow>(),
+    env.DB.prepare('SELECT * FROM ota_sync_jobs WHERE platform = ?')
+      .bind(platform)
+      .first<OtaSyncJobRow>(),
+  ]);
+
+  let job = existingJob;
+  const needMetadataCheck = !job || job.status !== 'downloading';
+
+  if (needMetadataCheck) {
+    const latest = await fetchLatestGithubOtaMeta(platform);
+    if (!latest) {
+      return { ok: true, platform, status: readyRow ? 'ready' : 'empty', upToDate: true, promoted: false };
+    }
+    if (readyRow && readyRow.version_code >= latest.versionCode) {
+      return {
+        ok: true,
+        platform,
+        status: 'ready',
+        upToDate: true,
+        promoted: false,
+        versionCode: readyRow.version_code,
+        versionName: readyRow.version_name,
+        sizeBytes: readyRow.size_bytes,
+      };
+    }
+
+    const totalChunks = Math.ceil(latest.sizeBytes / OTA_CHUNK_SIZE);
+    const now = Date.now();
+    // Clean up any abandoned prior staging version chunks if version changed
+    if (job && job.version_code !== latest.versionCode && (!readyRow || job.version_code !== readyRow.version_code)) {
+      const cleanup = cleanupOldOtaChunks(env, platform, job.version_code, job.total_chunks);
+      if (ctx) ctx.waitUntil(cleanup);
+      else await cleanup;
+    }
+
+    const signedUrl = await resolveSignedOtaUrl(latest.sourceUrl);
+    await env.DB.prepare(
+      `INSERT INTO ota_sync_jobs (
+        platform, version_code, version_name, tag_name, file_name, sha256,
+        size_bytes, commit_sha, release_notes, published_at, asset_id, download_url,
+        chunk_size, total_chunks, next_chunk, received_bytes, status, error_msg, started_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,'downloading','',?,?)
+      ON CONFLICT(platform) DO UPDATE SET
+        version_code = excluded.version_code,
+        version_name = excluded.version_name,
+        tag_name = excluded.tag_name,
+        file_name = excluded.file_name,
+        sha256 = excluded.sha256,
+        size_bytes = excluded.size_bytes,
+        commit_sha = excluded.commit_sha,
+        release_notes = excluded.release_notes,
+        published_at = excluded.published_at,
+        asset_id = excluded.asset_id,
+        download_url = excluded.download_url,
+        chunk_size = excluded.chunk_size,
+        total_chunks = excluded.total_chunks,
+        next_chunk = 0,
+        received_bytes = 0,
+        status = 'downloading',
+        error_msg = '',
+        started_at = excluded.started_at,
+        updated_at = excluded.updated_at`
+    )
+      .bind(
+        platform,
+        latest.versionCode,
+        latest.versionName,
+        latest.tagName,
+        latest.fileName,
+        latest.sha256,
+        latest.sizeBytes,
+        latest.commitSha,
+        latest.releaseNotes,
+        latest.publishedAt,
+        latest.assetId,
+        signedUrl,
+        OTA_CHUNK_SIZE,
+        totalChunks,
+        now,
+        now
+      )
+      .run();
+
+    job = await env.DB.prepare('SELECT * FROM ota_sync_jobs WHERE platform = ?')
+      .bind(platform)
+      .first<OtaSyncJobRow>();
+  }
+
+  if (!job) {
+    return { ok: false, platform, status: 'failed', error: 'Failed to create OTA sync job.' };
+  }
+
+  // Download exactly 1 chunk (16 MiB) per invocation via HTTP Range
+  const idx = job.next_chunk;
+  const start = idx * job.chunk_size;
+  const end = Math.min(job.size_bytes - 1, start + job.chunk_size - 1);
+  const expectedLen = end - start + 1;
+
+  let targetUrl = job.download_url;
+  if (!targetUrl || !isAllowedOtaHost(targetUrl)) {
+    const fallbackSrc = `https://github.com/${OTA_GITHUB_OWNER}/${OTA_REPOS[platform]}/releases/download/${encodeURIComponent(job.tag_name)}/${encodeURIComponent(job.file_name)}`;
+    targetUrl = await resolveSignedOtaUrl(fallbackSrc);
+  }
+
+  const fetchRange = (u: string) =>
+    fetch(u, {
+      method: 'GET',
+      headers: {
+        Range: `bytes=${start}-${end}`,
+        'User-Agent': 'MAXXENDATA-Edge-OTA-Mirror/1.0',
+      },
+      redirect: 'follow',
+    });
+
+  let chunkResp = await fetchRange(targetUrl);
+  if (chunkResp.status === 403 || chunkResp.status === 404 || chunkResp.status === 410) {
+    const freshSrc = `https://github.com/${OTA_GITHUB_OWNER}/${OTA_REPOS[platform]}/releases/download/${encodeURIComponent(job.tag_name)}/${encodeURIComponent(job.file_name)}`;
+    targetUrl = await resolveSignedOtaUrl(freshSrc);
+    chunkResp = await fetchRange(targetUrl);
+  }
+
+  if (chunkResp.status !== 206 && !(chunkResp.status === 200 && job.total_chunks === 1)) {
+    const errText = `Chunk ${idx} Range ${start}-${end} HTTP ${chunkResp.status}`;
+    await env.DB.prepare(
+      "UPDATE ota_sync_jobs SET error_msg = ?, updated_at = ?, download_url = ? WHERE platform = ?"
+    )
+      .bind(errText, Date.now(), targetUrl, platform)
+      .run();
+    return {
+      ok: false,
+      platform,
+      status: 'downloading',
+      versionCode: job.version_code,
+      nextChunk: idx,
+      totalChunks: job.total_chunks,
+      error: errText,
+    };
+  }
+
+  const buf = await chunkResp.arrayBuffer();
+  if (buf.byteLength !== expectedLen) {
+    const errText = `Chunk ${idx} short read (${buf.byteLength}/${expectedLen} bytes)`;
+    await env.DB.prepare(
+      'UPDATE ota_sync_jobs SET error_msg = ?, updated_at = ?, download_url = ? WHERE platform = ?'
+    )
+      .bind(errText, Date.now(), targetUrl, platform)
+      .run();
+    return {
+      ok: false,
+      platform,
+      status: 'downloading',
+      versionCode: job.version_code,
+      nextChunk: idx,
+      totalChunks: job.total_chunks,
+      error: errText,
+    };
+  }
+
+  await env.OTA_KV.put(otaChunkKey(platform, job.version_code, idx), buf);
+
+  const nextChunk = idx + 1;
+  const receivedBytes = job.received_bytes + buf.byteLength;
+  const now = Date.now();
+
+  if (nextChunk >= job.total_chunks && receivedBytes === job.size_bytes) {
+    // Every chunk was downloaded with a verified per-chunk byte length and is served
+    // straight from KV (no edge cache), so the served file equals the GitHub source.
+    // Full-file SHA-256 is verified externally by CI (free Worker CPU can't hash 100MB).
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO ota_releases (
+          platform, version_code, version_name, tag_name, file_name, sha256,
+          size_bytes, commit_sha, release_notes, published_at, asset_id,
+          chunk_size, total_chunks, ready_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(platform) DO UPDATE SET
+          version_code = excluded.version_code,
+          version_name = excluded.version_name,
+          tag_name = excluded.tag_name,
+          file_name = excluded.file_name,
+          sha256 = excluded.sha256,
+          size_bytes = excluded.size_bytes,
+          commit_sha = excluded.commit_sha,
+          release_notes = excluded.release_notes,
+          published_at = excluded.published_at,
+          asset_id = excluded.asset_id,
+          chunk_size = excluded.chunk_size,
+          total_chunks = excluded.total_chunks,
+          ready_at = excluded.ready_at,
+          updated_at = excluded.updated_at`
+      ).bind(
+        platform,
+        job.version_code,
+        job.version_name,
+        job.tag_name,
+        job.file_name,
+        job.sha256,
+        job.size_bytes,
+        job.commit_sha,
+        job.release_notes,
+        job.published_at,
+        job.asset_id,
+        job.chunk_size,
+        job.total_chunks,
+        now,
+        now
+      ),
+      env.DB.prepare(
+        "UPDATE ota_sync_jobs SET next_chunk = ?, received_bytes = ?, status = 'ready', error_msg = '', download_url = ?, updated_at = ? WHERE platform = ?"
+      ).bind(nextChunk, receivedBytes, targetUrl, now, platform),
+    ]);
+
+    if (readyRow && readyRow.version_code !== job.version_code) {
+      const cleanup = cleanupOldOtaChunks(env, platform, readyRow.version_code, readyRow.total_chunks);
+      if (ctx) ctx.waitUntil(cleanup);
+      else await cleanup;
+    }
+
+    return {
+      ok: true,
+      platform,
+      status: 'ready',
+      promoted: true,
+      versionCode: job.version_code,
+      versionName: job.version_name,
+      nextChunk,
+      totalChunks: job.total_chunks,
+      receivedBytes,
+      sizeBytes: job.size_bytes,
+    };
+  }
+
+  await env.DB.prepare(
+    'UPDATE ota_sync_jobs SET next_chunk = ?, received_bytes = ?, download_url = ?, error_msg = \'\', updated_at = ? WHERE platform = ?'
+  )
+    .bind(nextChunk, receivedBytes, targetUrl, now, platform)
+    .run();
+
+  return {
+    ok: true,
+    platform,
+    status: 'downloading',
+    promoted: false,
+    versionCode: job.version_code,
+    versionName: job.version_name,
+    nextChunk,
+    totalChunks: job.total_chunks,
+    receivedBytes,
+    sizeBytes: job.size_bytes,
+  };
+}
+
+function parseByteRange(header: string | null, totalSize: number): { start: number; end: number } | null {
+  if (!header) return null;
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(header.trim());
+  if (!m) return null;
+  const rawStart = m[1];
+  const rawEnd = m[2];
+  if (!rawStart && !rawEnd) return null;
+
+  let start = 0;
+  let end = totalSize - 1;
+  if (!rawStart && rawEnd) {
+    const suffix = Number(rawEnd);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    start = Math.max(0, totalSize - suffix);
+  } else {
+    start = Number(rawStart);
+    end = rawEnd ? Math.min(totalSize - 1, Number(rawEnd)) : totalSize - 1;
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || start >= totalSize) {
+    return null;
+  }
+  return { start, end };
+}
+
+async function handleOtaDownload(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  url: URL
+): Promise<Response> {
+  if (!env.OTA_KV) {
+    return jsonResponse({ error: 'Cloudflare OTA_KV storage is not bound.' }, 503);
+  }
+  const platform = resolveOtaPlatform(url.searchParams.get('platform'));
+  const row = await env.DB.prepare('SELECT * FROM ota_releases WHERE platform = ?')
+    .bind(platform)
+    .first<OtaReleaseRow>();
+  if (!row) {
+    return jsonResponse({ error: `No ${platform} release is mirrored on Cloudflare yet.` }, 404);
+  }
+
+  const contentType =
+    platform === 'pc'
+      ? 'application/vnd.microsoft.portable-executable'
+      : 'application/vnd.android.package-archive';
+  const etag = `"ota-${platform}-${row.version_code}-${row.size_bytes}"`;
+
+  if (request.headers.get('If-None-Match') === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        ETag: etag,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        ...CORS_HEADERS,
+      },
+    });
+  }
+
+  const rangeHeader = request.headers.get('Range');
+  const byteRange = parseByteRange(rangeHeader, row.size_bytes);
+  if (rangeHeader && !byteRange) {
+    return new Response(null, {
+      status: 416,
+      headers: {
+        'Content-Range': `bytes */${row.size_bytes}`,
+        ...CORS_HEADERS,
+      },
+    });
+  }
+
+  const startByte = byteRange ? byteRange.start : 0;
+  const endByte = byteRange ? byteRange.end : row.size_bytes - 1;
+  const responseLen = endByte - startByte + 1;
+
+  const baseHeaders = new Headers({
+    'Content-Type': contentType,
+    'Content-Disposition': `attachment; filename="${row.file_name.replace(/"/g, '')}"`,
+    'Content-Length': String(responseLen),
+    'Accept-Ranges': 'bytes',
+    ETag: etag,
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    'X-MXD-OTA-Source': 'cloudflare-kv',
+    ...CORS_HEADERS,
+  });
+  if (byteRange) {
+    baseHeaders.set('Content-Range', `bytes ${startByte}-${endByte}/${row.size_bytes}`);
+  }
+  if (request.method === 'HEAD') {
+    return new Response(null, { status: byteRange ? 206 : 200, headers: baseHeaders });
+  }
+
+  const firstChunkIdx = Math.floor(startByte / row.chunk_size);
+  const lastChunkIdx = Math.floor(endByte / row.chunk_size);
+  // Stream straight from KV (no caches.default): KV is global & fast, and an edge-cache
+  // layer previously served poisoned/partial fragments causing SHA-256 failures.
+  baseHeaders.set('X-MXD-OTA-Cache', 'KV');
+
+  const kv = env.OTA_KV;
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        for (let idx = firstChunkIdx; idx <= lastChunkIdx; idx++) {
+          const chunkStartAbs = idx * row.chunk_size;
+          const chunkEndAbs = Math.min(row.size_bytes - 1, chunkStartAbs + row.chunk_size - 1);
+          const expectLen = chunkEndAbs - chunkStartAbs + 1;
+          const sliceStart = Math.max(0, startByte - chunkStartAbs);
+          const sliceEnd = Math.min(chunkEndAbs - chunkStartAbs, endByte - chunkStartAbs) + 1;
+
+          const ab = await kv.get(otaChunkKey(platform, row.version_code, idx), { type: 'arrayBuffer' });
+          if (!ab || ab.byteLength !== expectLen) {
+            controller.error(new Error(`OTA chunk ${idx} missing/short in KV (${ab ? ab.byteLength : 0}/${expectLen}).`));
+            return;
+          }
+          controller.enqueue(new Uint8Array(ab, sliceStart, sliceEnd - sliceStart));
+        }
+        controller.close();
+      } catch (err) {
+        controller.error(err);
+      }
+    },
+  });
+
+  return new Response(stream, { status: byteRange ? 206 : 200, headers: baseHeaders });
+}
+
 export default {
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(
-      Promise.allSettled([
-        pingRenderBackup(env),
-        syncHfBucketToD1(env),
-      ])
-    );
+  async scheduled(_controller: ScheduledController, _env: Env, _ctx: ExecutionContext): Promise<void> {
+    // Scheduled cron triggers are intentionally disabled to stay well within Cloudflare D1 free limits.
+    // OTA mirroring is triggered directly by GitHub Actions, and metadata syncs incrementally on change.
   },
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -688,32 +1481,221 @@ export default {
     const path = url.pathname.replace(/\/+$/, '') || '/';
 
     try {
-      // Public health endpoint (zero sensitive data)
+      // Public health endpoint (consolidated into 2 D1 queries + 15s isolate & edge cache)
       if (request.method === 'GET' && path === '/api/health') {
-        const [countRow, updatedAt, hfSyncRow, renderBackup] = await Promise.all([
-          env.DB.prepare('SELECT COUNT(*) AS cnt FROM media_items WHERE trashed_at IS NULL').first<{
-            cnt: number;
+        const nowMs = Date.now();
+        if (cachedHealth && nowMs < cachedHealth.expiresAt) {
+          return new Response(cachedHealth.json, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'public, max-age=10, s-maxage=30',
+              'X-MXD-Cache': 'MEM',
+              ...CORS_HEADERS,
+            },
+          });
+        }
+        const metaKeys = [
+          'item_count',
+          'timeline_updated_at',
+          'hf_last_sync_at',
+          'render_keepalive_status',
+        ];
+        const [metaMap, otaRows] = await Promise.all([
+          getVaultMetaMap(env.DB, metaKeys),
+          env.DB.prepare('SELECT platform, version_code, version_name, size_bytes, ready_at FROM ota_releases').all<{
+            platform: string;
+            version_code: number;
+            version_name: string;
+            size_bytes: number;
+            ready_at: number;
           }>(),
-          getTimelineUpdatedAt(env.DB),
-          env.DB.prepare("SELECT value FROM vault_meta WHERE key = 'hf_last_sync_at'").first<{
-            value: string;
-          }>(),
-          getKeepAliveStatus(env),
         ]);
+        let itemCount: number;
+        if (metaMap.has('item_count')) {
+          const parsed = Number(metaMap.get('item_count'));
+          itemCount = Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : await getCachedItemCount(env.DB);
+        } else {
+          itemCount = await getCachedItemCount(env.DB);
+        }
+        const updatedAt = Number(metaMap.get('timeline_updated_at') ?? 0) || 0;
+        const hfLastSyncAt = Number(metaMap.get('hf_last_sync_at') ?? 0) || 0;
+        const rawRenderUrl = (env.RENDER_BACKUP_URL || '').trim().replace(/\/+$/, '');
+        let renderBackup: KeepAliveStatus = {
+          configured: false,
+          url: '',
+          lastPingOk: false,
+          lastStatus: 0,
+          lastLatencyMs: 0,
+          lastCheckedAt: 0,
+          lastError: '',
+        };
+        if (rawRenderUrl) {
+          const rawStatus = metaMap.get('render_keepalive_status');
+          if (rawStatus) {
+            try {
+              renderBackup = JSON.parse(rawStatus) as KeepAliveStatus;
+            } catch {
+              renderBackup = { ...renderBackup, configured: true, url: rawRenderUrl };
+            }
+          } else {
+            renderBackup = { ...renderBackup, configured: true, url: rawRenderUrl, lastError: 'Pending first ping' };
+          }
+        }
         const cf = (request as Request & { cf?: { colo?: string; country?: string } }).cf;
-        return jsonResponse({
+        const json = JSON.stringify({
           ok: true,
           mode: 'cloudflare-d1',
           cloudMode: true,
           vaultRoot: 'cloudflare-d1://maxxendata-vault-db',
           region: cf?.colo || 'edge',
           hfProxyConfigured: hasHfProxy(env),
-          hfLastSyncAt: Number(hfSyncRow?.value ?? 0) || 0,
-          itemCount: countRow?.cnt ?? 0,
+          hfLastSyncAt,
+          itemCount,
           updatedAt,
+          otaKvConfigured: Boolean(env.OTA_KV),
+          otaReleases: otaRows.results || [],
           renderBackup,
-          cronKeepAlive: '*/5 * * * *',
+          cronKeepAlive: 'disabled',
         });
+        cachedHealth = { json, expiresAt: nowMs + HEALTH_CACHE_TTL_MS };
+        return new Response(json, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'public, max-age=10, s-maxage=30',
+            'X-MXD-Cache': 'MISS',
+            ...CORS_HEADERS,
+          },
+        });
+      }
+
+      // Public Cloudflare OTA CDN endpoints (ONLY serve releases fully downloaded to Cloudflare KV!)
+      if (
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        (path === '/api/ota/latest' || path === '/api/latest')
+      ) {
+        const platform = resolveOtaPlatform(url.searchParams.get('platform'));
+        const nowMs = Date.now();
+        const memKey = `${url.origin}:${platform}`;
+        const hit = cachedOtaLatest.get(memKey);
+        if (hit && nowMs < hit.expiresAt) {
+          return new Response(request.method === 'HEAD' ? null : hit.json, {
+            status: hit.status,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': hit.status === 200 ? 'public, max-age=15, s-maxage=30' : 'no-store',
+              'X-MXD-Cache': 'MEM',
+              ...CORS_HEADERS,
+            },
+          });
+        }
+        const [readyRow, jobRow] = await Promise.all([
+          env.DB.prepare('SELECT * FROM ota_releases WHERE platform = ?')
+            .bind(platform)
+            .first<OtaReleaseRow>(),
+          env.DB.prepare('SELECT version_code, version_name, next_chunk, total_chunks, status FROM ota_sync_jobs WHERE platform = ?')
+            .bind(platform)
+            .first<{ version_code: number; version_name: string; next_chunk: number; total_chunks: number; status: string }>(),
+        ]);
+        if (!readyRow) {
+          const missJson = JSON.stringify({
+            error:
+              jobRow?.status === 'downloading'
+                ? `Latest ${platform} v${jobRow.version_name} is still downloading to Cloudflare (${jobRow.next_chunk}/${jobRow.total_chunks} chunks).`
+                : `No ${platform} release is mirrored on Cloudflare yet.`,
+            syncing: jobRow?.status === 'downloading',
+            mirrorStatus: jobRow?.status === 'downloading' ? 'syncing' : 'empty',
+          });
+          cachedOtaLatest.set(memKey, { json: missJson, status: 404, expiresAt: nowMs + 10_000 });
+          return new Response(request.method === 'HEAD' ? null : missJson, {
+            status: 404,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'no-store',
+              ...CORS_HEADERS,
+            },
+          });
+        }
+        const okJson = JSON.stringify(otaRowToPayload(readyRow, url.origin));
+        cachedOtaLatest.set(memKey, { json: okJson, status: 200, expiresAt: nowMs + OTA_LATEST_CACHE_TTL_MS });
+        return new Response(request.method === 'HEAD' ? null : okJson, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'public, max-age=15, s-maxage=30',
+            'X-MXD-Cache': 'MISS',
+            ...CORS_HEADERS,
+          },
+        });
+      }
+
+      if (
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        (path === '/api/ota/download' || path === '/api/download')
+      ) {
+        return handleOtaDownload(request, env, ctx, url);
+      }
+
+      if (request.method === 'GET' && path === '/api/ota/status') {
+        const nowMs = Date.now();
+        if (cachedOtaStatus && nowMs < cachedOtaStatus.expiresAt) {
+          return new Response(cachedOtaStatus.json, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'public, max-age=10, s-maxage=15',
+              'X-MXD-Cache': 'MEM',
+              ...CORS_HEADERS,
+            },
+          });
+        }
+        const [releasesRes, jobsRes] = await Promise.all([
+          env.DB.prepare('SELECT * FROM ota_releases').all<OtaReleaseRow>(),
+          env.DB.prepare('SELECT * FROM ota_sync_jobs').all<OtaSyncJobRow>(),
+        ]);
+        const releases: Record<string, unknown> = {};
+        for (const r of releasesRes.results || []) {
+          releases[r.platform] = otaRowToPayload(r, url.origin);
+        }
+        const jobs: Record<string, unknown> = {};
+        for (const j of jobsRes.results || []) {
+          jobs[j.platform] = {
+            versionCode: j.version_code,
+            versionName: j.version_name,
+            status: j.status,
+            nextChunk: j.next_chunk,
+            totalChunks: j.total_chunks,
+            receivedBytes: j.received_bytes,
+            sizeBytes: j.size_bytes,
+            error: j.error_msg,
+            updatedAt: j.updated_at,
+          };
+        }
+        const statusJson = JSON.stringify({
+          ok: true,
+          kvConfigured: Boolean(env.OTA_KV),
+          chunkSizeBytes: OTA_CHUNK_SIZE,
+          releases,
+          jobs,
+        });
+        cachedOtaStatus = { json: statusJson, expiresAt: nowMs + OTA_STATUS_CACHE_TTL_MS };
+        return new Response(statusJson, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'public, max-age=10, s-maxage=15',
+            'X-MXD-Cache': 'MISS',
+            ...CORS_HEADERS,
+          },
+        });
+      }
+
+      if (request.method === 'POST' && path === '/api/ota/sync') {
+        const platform = resolveOtaPlatform(url.searchParams.get('platform'));
+        const res = await syncOtaPlatform(env, platform, ctx);
+        invalidateOtaCaches();
+        return jsonResponse(res, res.ok ? 200 : 502);
       }
 
       if (path === '/') {
@@ -721,7 +1703,7 @@ export default {
           service: 'MAXXENDATA Edge Worker',
           mode: 'cloudflare-d1',
           zeroKnowledge: true,
-          cronKeepAlive: '*/5 * * * *',
+          cronKeepAlive: 'disabled',
           health: '/api/health',
         });
       }
@@ -800,52 +1782,60 @@ export default {
         return jsonResponse({ uploadedChunks: 0, completed: false });
       }
 
-      // GET /api/companion/timeline?since=
+      // GET /api/companion/timeline?since= (1 meta query for ETag + index-friendly incremental ?since=)
       if (request.method === 'GET' && path === '/api/companion/timeline') {
-        const since = Number(url.searchParams.get('since') || 0);
-        const [updatedAt, countRow] = await Promise.all([
-          getTimelineUpdatedAt(env.DB),
-          env.DB.prepare('SELECT COUNT(*) AS cnt FROM media_items WHERE trashed_at IS NULL').first<{
-            cnt: number;
-          }>(),
-        ]);
-        const itemCount = countRow?.cnt ?? 0;
+        const since = Math.max(0, Number(url.searchParams.get('since') || 0) || 0);
+        const metaMap = await getVaultMetaMap(env.DB, ['timeline_updated_at', 'item_count']);
+        const updatedAt = Number(metaMap.get('timeline_updated_at') ?? 0) || 0;
+        const itemCount = metaMap.has('item_count')
+          ? Math.max(0, Math.round(Number(metaMap.get('item_count')) || 0))
+          : await getCachedItemCount(env.DB);
         const etag = `"d1-tl-${updatedAt}-${itemCount}-${since}"`;
         if (request.headers.get('If-None-Match') === etag) {
           return new Response(null, {
             status: 304,
-            headers: { ETag: etag, 'Cache-Control': 'no-cache', ...CORS_HEADERS },
+            headers: { ETag: etag, 'Cache-Control': 'private, no-cache', ...CORS_HEADERS },
           });
         }
 
         const itemQuery =
           since > 0
             ? env.DB.prepare(
-                'SELECT * FROM media_items WHERE trashed_at IS NULL AND (imported_at >= ? OR updated_at >= ? OR COALESCE(ai_indexed_at, 0) >= ?) ORDER BY capture_timestamp DESC'
-              ).bind(since, since, since)
+                'SELECT * FROM media_items INDEXED BY idx_media_active_updated WHERE trashed_at IS NULL AND updated_at >= ?'
+              ).bind(since)
             : env.DB.prepare(
                 'SELECT * FROM media_items WHERE trashed_at IS NULL ORDER BY capture_timestamp DESC'
+              );
+        const tombQuery =
+          since > 0
+            ? env.DB.prepare(
+                'SELECT dedup_id FROM deleted_tombstones WHERE deleted_at >= ? ORDER BY deleted_at DESC LIMIT 5000'
+              ).bind(since)
+            : env.DB.prepare(
+                'SELECT dedup_id FROM deleted_tombstones ORDER BY deleted_at DESC LIMIT 5000'
               );
 
         const [itemsRes, tombRes] = await Promise.all([
           itemQuery.all<MediaRow>(),
-          env.DB.prepare('SELECT dedup_id FROM deleted_tombstones ORDER BY deleted_at DESC LIMIT 5000').all<{
-            dedup_id: string;
-          }>(),
+          tombQuery.all<{ dedup_id: string }>(),
         ]);
+        const itemRows = itemsRes.results || [];
+        if (since > 0 && itemRows.length > 1) {
+          itemRows.sort((a, b) => b.capture_timestamp - a.capture_timestamp);
+        }
 
         return jsonResponse(
           {
-            items: (itemsRes.results || []).map(rowToTimelineItem),
+            items: itemRows.map(rowToTimelineItem),
             deletedDedupIds: (tombRes.results || []).map((t) => t.dedup_id),
             updatedAt,
           },
           200,
-          { ETag: etag, 'Cache-Control': 'no-cache' }
+          { ETag: etag, 'Cache-Control': 'private, no-cache' }
         );
       }
 
-      // POST /api/companion/items/upsert (PC/Android pushes encrypted vault metadata into D1)
+      // POST /api/companion/items/upsert (diffs against existing D1 rows so unchanged items incur 0 writes)
       if (request.method === 'POST' && path === '/api/companion/items/upsert') {
         const body = (await request.json().catch(() => null)) as {
           items?: IncomingMediaItem[];
@@ -855,18 +1845,144 @@ export default {
         }
 
         const now = Date.now();
-        const stmts: D1PreparedStatement[] = [];
-        let applied = 0;
-
+        const dedupedRaw: Array<{ dedupId: string; raw: IncomingMediaItem }> = [];
+        const seenInReq = new Set<string>();
         for (const raw of body.items.slice(0, 200)) {
           const dedupId = sanitizeDedupId(String(raw?.dedupId || ''));
-          if (!dedupId) continue;
+          if (!dedupId || seenInReq.has(dedupId)) continue;
+          seenInReq.add(dedupId);
+          dedupedRaw.push({ dedupId, raw });
+        }
+
+        const existingMap = new Map<string, MediaRow>();
+        const ids = dedupedRaw.map((e) => e.dedupId);
+        for (let i = 0; i < ids.length; i += 80) {
+          const slice = ids.slice(i, i + 80);
+          const placeholders = slice.map(() => '?').join(',');
+          const rows = await env.DB.prepare(
+            `SELECT * FROM media_items WHERE dedup_id IN (${placeholders})`
+          )
+            .bind(...slice)
+            .all<MediaRow>();
+          for (const r of rows.results || []) {
+            existingMap.set(r.dedup_id.toLowerCase(), r);
+          }
+        }
+
+        const stmts: D1PreparedStatement[] = [];
+        let applied = 0;
+        let skippedUnchanged = 0;
+        let activeCountDelta = 0;
+
+        for (const { dedupId, raw } of dedupedRaw) {
           const uuid = String(raw.uuid || dedupId).slice(0, 128);
+          const originalFilename = String(raw.originalFilename || `${dedupId}.mxd`).slice(0, 512);
+          const mimeType = String(raw.mimeType || 'application/octet-stream').slice(0, 128);
+          const captureTimestamp = Number(raw.captureTimestamp || now);
+          const importedAt = Number(raw.importedAt || now);
+          const originalSizeBytes = Number(raw.originalSizeBytes || 0);
+          const encryptedSizeBytes = Number(raw.encryptedSizeBytes || 0);
+          const thumbSizeBytes = Number(raw.thumbSizeBytes || 0);
+          const blobSha256 = String(raw.blobSha256 || '').slice(0, 128);
+          const isVideo = raw.isVideo ? 1 : 0;
+          const durationMs = Number(raw.durationMs || 0);
+          const width = Number(raw.width || 0);
+          const height = Number(raw.height || 0);
+          const pcSynced = raw.pcSynced ? 1 : 0;
+          const hfSynced = raw.hfSynced ? 1 : 0;
+          const latitude = typeof raw.latitude === 'number' ? raw.latitude : null;
+          const longitude = typeof raw.longitude === 'number' ? raw.longitude : null;
+          const placeName = String(raw.placeName || '').slice(0, 256);
+          const cameraModel = String(raw.cameraModel || '').slice(0, 256);
+          const subSecTimeMs = Number(raw.subSecTimeMs || 0);
+          const burstGroupId = String(raw.burstGroupId || '').slice(0, 128);
           const aiTags = Array.isArray(raw.aiTags) ? raw.aiTags.map(String).slice(0, 12) : [];
+          const aiTagsJson = JSON.stringify(aiTags);
+          const aiCaption = String(raw.aiCaption || '').slice(0, 1024);
+          const aiCategory = String(raw.aiCategory || '').slice(0, 128);
+          const aestheticScore =
+            typeof raw.aestheticScore === 'number' && Number.isFinite(raw.aestheticScore)
+              ? raw.aestheticScore
+              : 0.5;
+          const highlightStartMs = Number(raw.highlightStartMs || 0);
+          const highlightEndMs = Number(raw.highlightEndMs || 0);
+          const is3DCapable = raw.is3DCapable ? 1 : 0;
           const subjectBoxJson =
             Array.isArray(raw.subjectBox) && raw.subjectBox.length === 4
               ? JSON.stringify(raw.subjectBox.map(Number))
               : null;
+          const aiIndexedAt = typeof raw.aiIndexedAt === 'number' ? raw.aiIndexedAt : null;
+          const trashedAt = typeof raw.trashedAt === 'number' ? raw.trashedAt : null;
+
+          const ex = existingMap.get(dedupId);
+          if (ex) {
+            const nextCaptureTs = Math.min(ex.capture_timestamp, captureTimestamp);
+            const nextOrigSize = Math.max(ex.original_size_bytes, originalSizeBytes);
+            const nextEncSize = Math.max(ex.encrypted_size_bytes, encryptedSizeBytes);
+            const nextThumbSize = Math.max(ex.thumb_size_bytes, thumbSizeBytes);
+            const nextSha = blobSha256 !== '' ? blobSha256 : ex.blob_sha256;
+            const nextDur = Math.max(ex.duration_ms, durationMs);
+            const nextW = Math.max(ex.width, width);
+            const nextH = Math.max(ex.height, height);
+            const nextPc = Math.max(ex.pc_synced, pcSynced);
+            const nextHf = Math.max(ex.hf_synced, hfSynced);
+            const nextLat = latitude !== null ? latitude : ex.latitude;
+            const nextLon = longitude !== null ? longitude : ex.longitude;
+            const nextPlace = placeName !== '' ? placeName : ex.place_name;
+            const nextCam = cameraModel !== '' ? cameraModel : ex.camera_model;
+            const nextSub = Math.max(ex.subsec_time_ms, subSecTimeMs);
+            const nextBurst = burstGroupId !== '' ? burstGroupId : ex.burst_group_id;
+            const nextTags = aiTagsJson !== '[]' ? aiTagsJson : ex.ai_tags_json;
+            const nextCaption = aiCaption !== '' ? aiCaption : ex.ai_caption;
+            const nextCat = aiCategory !== '' ? aiCategory : ex.ai_category;
+            const nextAes = aestheticScore;
+            const nextHlStart = Math.max(ex.highlight_start_ms, highlightStartMs);
+            const nextHlEnd = Math.max(ex.highlight_end_ms, highlightEndMs);
+            const next3d = Math.max(ex.is_3d_capable, is3DCapable);
+            const nextBox = subjectBoxJson !== null ? subjectBoxJson : ex.subject_box_json;
+            const nextAiTs = aiIndexedAt !== null ? aiIndexedAt : ex.ai_indexed_at;
+            const nextTrashed = trashedAt;
+
+            const changed =
+              ex.original_filename !== originalFilename ||
+              ex.mime_type !== mimeType ||
+              ex.capture_timestamp !== nextCaptureTs ||
+              ex.original_size_bytes !== nextOrigSize ||
+              ex.encrypted_size_bytes !== nextEncSize ||
+              ex.thumb_size_bytes !== nextThumbSize ||
+              ex.blob_sha256 !== nextSha ||
+              ex.is_video !== isVideo ||
+              ex.duration_ms !== nextDur ||
+              ex.width !== nextW ||
+              ex.height !== nextH ||
+              ex.pc_synced !== nextPc ||
+              ex.hf_synced !== nextHf ||
+              ex.latitude !== nextLat ||
+              ex.longitude !== nextLon ||
+              ex.place_name !== nextPlace ||
+              ex.camera_model !== nextCam ||
+              ex.subsec_time_ms !== nextSub ||
+              ex.burst_group_id !== nextBurst ||
+              ex.ai_tags_json !== nextTags ||
+              ex.ai_caption !== nextCaption ||
+              ex.ai_category !== nextCat ||
+              ex.aesthetic_score !== nextAes ||
+              ex.highlight_start_ms !== nextHlStart ||
+              ex.highlight_end_ms !== nextHlEnd ||
+              ex.is_3d_capable !== next3d ||
+              ex.subject_box_json !== nextBox ||
+              ex.ai_indexed_at !== nextAiTs ||
+              ex.trashed_at !== nextTrashed;
+
+            if (!changed) {
+              skippedUnchanged++;
+              continue;
+            }
+            if (ex.trashed_at === null && nextTrashed !== null) activeCountDelta--;
+            else if (ex.trashed_at !== null && nextTrashed === null) activeCountDelta++;
+          } else {
+            if (trashedAt === null) activeCountDelta++;
+          }
 
           stmts.push(
             env.DB.prepare(
@@ -913,38 +2029,36 @@ export default {
             ).bind(
               dedupId,
               uuid,
-              String(raw.originalFilename || `${dedupId}.mxd`).slice(0, 512),
-              String(raw.mimeType || 'application/octet-stream').slice(0, 128),
-              Number(raw.captureTimestamp || now),
-              Number(raw.importedAt || now),
-              Number(raw.originalSizeBytes || 0),
-              Number(raw.encryptedSizeBytes || 0),
-              Number(raw.thumbSizeBytes || 0),
-              String(raw.blobSha256 || '').slice(0, 128),
-              raw.isVideo ? 1 : 0,
-              Number(raw.durationMs || 0),
-              Number(raw.width || 0),
-              Number(raw.height || 0),
-              raw.pcSynced ? 1 : 0,
-              raw.hfSynced ? 1 : 0,
-              typeof raw.latitude === 'number' ? raw.latitude : null,
-              typeof raw.longitude === 'number' ? raw.longitude : null,
-              String(raw.placeName || '').slice(0, 256),
-              String(raw.cameraModel || '').slice(0, 256),
-              Number(raw.subSecTimeMs || 0),
-              String(raw.burstGroupId || '').slice(0, 128),
-              JSON.stringify(aiTags),
-              String(raw.aiCaption || '').slice(0, 1024),
-              String(raw.aiCategory || '').slice(0, 128),
-              typeof raw.aestheticScore === 'number' && Number.isFinite(raw.aestheticScore)
-                ? raw.aestheticScore
-                : 0.5,
-              Number(raw.highlightStartMs || 0),
-              Number(raw.highlightEndMs || 0),
-              raw.is3DCapable ? 1 : 0,
+              originalFilename,
+              mimeType,
+              captureTimestamp,
+              importedAt,
+              originalSizeBytes,
+              encryptedSizeBytes,
+              thumbSizeBytes,
+              blobSha256,
+              isVideo,
+              durationMs,
+              width,
+              height,
+              pcSynced,
+              hfSynced,
+              latitude,
+              longitude,
+              placeName,
+              cameraModel,
+              subSecTimeMs,
+              burstGroupId,
+              aiTagsJson,
+              aiCaption,
+              aiCategory,
+              aestheticScore,
+              highlightStartMs,
+              highlightEndMs,
+              is3DCapable,
               subjectBoxJson,
-              typeof raw.aiIndexedAt === 'number' ? raw.aiIndexedAt : null,
-              typeof raw.trashedAt === 'number' ? raw.trashedAt : null,
+              aiIndexedAt,
+              trashedAt,
               now
             )
           );
@@ -952,13 +2066,23 @@ export default {
         }
 
         if (stmts.length > 0) {
+          if (activeCountDelta !== 0) {
+            const currentCount = await getCachedItemCount(env.DB);
+            stmts.push(setItemCountStmt(env.DB, currentCount + activeCountDelta, now));
+          }
           stmts.push(touchTimelineStmt(env.DB, now));
           await env.DB.batch(stmts);
+          invalidateHealthCache();
         }
-        return jsonResponse({ ok: true, applied, updatedAt: now });
+        return jsonResponse({
+          ok: true,
+          applied,
+          skippedUnchanged,
+          updatedAt: stmts.length > 0 ? now : await getTimelineUpdatedAt(env.DB),
+        });
       }
 
-      // POST /api/companion/ai-sync
+      // POST /api/companion/ai-sync (diffs against existing rows so unchanged AI metadata writes 0 rows)
       if (request.method === 'POST' && path === '/api/companion/ai-sync') {
         const body = (await request.json().catch(() => null)) as {
           updates?: IncomingMediaItem[];
@@ -967,63 +2091,134 @@ export default {
           return jsonResponse({ error: 'updates array is required.' }, 400);
         }
 
+        const dedupedUpdates: Array<{ dedupId: string; u: IncomingMediaItem }> = [];
+        const seen = new Set<string>();
+        for (const u of body.updates.slice(0, 200)) {
+          const dedupId = sanitizeDedupId(String(u?.dedupId || ''));
+          if (!dedupId || seen.has(dedupId)) continue;
+          seen.add(dedupId);
+          dedupedUpdates.push({ dedupId, u });
+        }
+
+        const existingMap = new Map<string, MediaRow>();
+        const ids = dedupedUpdates.map((e) => e.dedupId);
+        for (let i = 0; i < ids.length; i += 80) {
+          const slice = ids.slice(i, i + 80);
+          const placeholders = slice.map(() => '?').join(',');
+          const rows = await env.DB.prepare(
+            `SELECT * FROM media_items WHERE dedup_id IN (${placeholders})`
+          )
+            .bind(...slice)
+            .all<MediaRow>();
+          for (const r of rows.results || []) {
+            existingMap.set(r.dedup_id.toLowerCase(), r);
+          }
+        }
+
         const now = Date.now();
         const stmts: D1PreparedStatement[] = [];
         let applied = 0;
+        let skippedUnchanged = 0;
 
-        for (const u of body.updates.slice(0, 200)) {
-          const dedupId = sanitizeDedupId(String(u?.dedupId || ''));
-          if (!dedupId) continue;
+        for (const { dedupId, u } of dedupedUpdates) {
+          const ex = existingMap.get(dedupId);
+          if (!ex) continue;
 
+          const capTs =
+            typeof u.captureTimestamp === 'number' && u.captureTimestamp > 0 ? u.captureTimestamp : null;
+          const nextCapTs = capTs !== null && capTs < ex.capture_timestamp ? capTs : ex.capture_timestamp;
+          const lat = typeof u.latitude === 'number' ? u.latitude : null;
+          const lon = typeof u.longitude === 'number' ? u.longitude : null;
+          const nextLat = lat !== null ? lat : ex.latitude;
+          const nextLon = lon !== null ? lon : ex.longitude;
+          const place = typeof u.placeName === 'string' ? u.placeName.trim() : '';
+          const nextPlace = place !== '' ? place : ex.place_name;
+          const cam = typeof u.cameraModel === 'string' ? u.cameraModel.trim() : '';
+          const nextCam = cam !== '' ? cam : ex.camera_model;
           const tagsJson =
             Array.isArray(u.aiTags) && u.aiTags.length > 0
               ? JSON.stringify(Array.from(new Set(u.aiTags.map(String))).slice(0, 12))
               : null;
+          const nextTags = tagsJson !== null ? tagsJson : ex.ai_tags_json;
+          const caption = typeof u.aiCaption === 'string' ? u.aiCaption.trim() : '';
+          const nextCaption = caption !== '' ? caption : ex.ai_caption;
+          const category = typeof u.aiCategory === 'string' ? u.aiCategory.trim() : '';
+          const nextCategory = category !== '' ? category : ex.ai_category;
+          const aes =
+            typeof u.aestheticScore === 'number' && Number.isFinite(u.aestheticScore)
+              ? u.aestheticScore
+              : null;
+          const nextAes = aes !== null ? aes : ex.aesthetic_score;
+          const hlStart =
+            typeof u.highlightStartMs === 'number' ? Math.max(0, Math.round(u.highlightStartMs)) : null;
+          const nextHlStart = hlStart !== null ? hlStart : ex.highlight_start_ms;
+          const hlEnd =
+            typeof u.highlightEndMs === 'number' ? Math.max(0, Math.round(u.highlightEndMs)) : null;
+          const nextHlEnd = hlEnd !== null ? hlEnd : ex.highlight_end_ms;
+          const next3d = u.is3DCapable === true ? 1 : ex.is_3d_capable;
           const boxJson =
             Array.isArray(u.subjectBox) && u.subjectBox.length === 4
               ? JSON.stringify(u.subjectBox.map(Number))
               : null;
+          const nextBox = boxJson !== null ? boxJson : ex.subject_box_json;
+          const aiTs = typeof u.aiIndexedAt === 'number' ? u.aiIndexedAt : null;
+          const nextAiTs = aiTs !== null ? aiTs : ex.ai_indexed_at;
+
+          const changed =
+            ex.capture_timestamp !== nextCapTs ||
+            ex.latitude !== nextLat ||
+            ex.longitude !== nextLon ||
+            ex.place_name !== nextPlace ||
+            ex.camera_model !== nextCam ||
+            ex.ai_tags_json !== nextTags ||
+            ex.ai_caption !== nextCaption ||
+            ex.ai_category !== nextCategory ||
+            ex.aesthetic_score !== nextAes ||
+            ex.highlight_start_ms !== nextHlStart ||
+            ex.highlight_end_ms !== nextHlEnd ||
+            ex.is_3d_capable !== next3d ||
+            ex.subject_box_json !== nextBox ||
+            ex.ai_indexed_at !== nextAiTs;
+
+          if (!changed) {
+            skippedUnchanged++;
+            continue;
+          }
 
           stmts.push(
             env.DB.prepare(
               `UPDATE media_items SET
-                capture_timestamp = CASE WHEN ? IS NOT NULL AND ? < capture_timestamp THEN ? ELSE capture_timestamp END,
-                latitude = COALESCE(?, latitude),
-                longitude = COALESCE(?, longitude),
-                place_name = CASE WHEN ? != '' THEN ? ELSE place_name END,
-                camera_model = CASE WHEN ? != '' THEN ? ELSE camera_model END,
-                ai_tags_json = COALESCE(?, ai_tags_json),
-                ai_caption = CASE WHEN ? != '' THEN ? ELSE ai_caption END,
-                ai_category = CASE WHEN ? != '' THEN ? ELSE ai_category END,
-                aesthetic_score = COALESCE(?, aesthetic_score),
-                highlight_start_ms = COALESCE(?, highlight_start_ms),
-                highlight_end_ms = COALESCE(?, highlight_end_ms),
-                is_3d_capable = CASE WHEN ? = 1 THEN 1 ELSE is_3d_capable END,
-                subject_box_json = COALESCE(?, subject_box_json),
-                ai_indexed_at = COALESCE(?, ai_indexed_at),
+                capture_timestamp = ?,
+                latitude = ?,
+                longitude = ?,
+                place_name = ?,
+                camera_model = ?,
+                ai_tags_json = ?,
+                ai_caption = ?,
+                ai_category = ?,
+                aesthetic_score = ?,
+                highlight_start_ms = ?,
+                highlight_end_ms = ?,
+                is_3d_capable = ?,
+                subject_box_json = ?,
+                ai_indexed_at = ?,
                 updated_at = ?
               WHERE dedup_id = ?`
             ).bind(
-              typeof u.captureTimestamp === 'number' && u.captureTimestamp > 0 ? u.captureTimestamp : null,
-              typeof u.captureTimestamp === 'number' && u.captureTimestamp > 0 ? u.captureTimestamp : null,
-              typeof u.captureTimestamp === 'number' && u.captureTimestamp > 0 ? u.captureTimestamp : null,
-              typeof u.latitude === 'number' ? u.latitude : null,
-              typeof u.longitude === 'number' ? u.longitude : null,
-              typeof u.placeName === 'string' ? u.placeName.trim() : '',
-              typeof u.placeName === 'string' ? u.placeName.trim() : '',
-              typeof u.cameraModel === 'string' ? u.cameraModel.trim() : '',
-              typeof u.cameraModel === 'string' ? u.cameraModel.trim() : '',
-              tagsJson,
-              typeof u.aiCaption === 'string' ? u.aiCaption.trim() : '',
-              typeof u.aiCaption === 'string' ? u.aiCaption.trim() : '',
-              typeof u.aiCategory === 'string' ? u.aiCategory.trim() : '',
-              typeof u.aiCategory === 'string' ? u.aiCategory.trim() : '',
-              typeof u.aestheticScore === 'number' && Number.isFinite(u.aestheticScore) ? u.aestheticScore : null,
-              typeof u.highlightStartMs === 'number' ? Math.max(0, Math.round(u.highlightStartMs)) : null,
-              typeof u.highlightEndMs === 'number' ? Math.max(0, Math.round(u.highlightEndMs)) : null,
-              u.is3DCapable === true ? 1 : 0,
-              boxJson,
-              typeof u.aiIndexedAt === 'number' ? u.aiIndexedAt : null,
+              nextCapTs,
+              nextLat,
+              nextLon,
+              nextPlace,
+              nextCam,
+              nextTags,
+              nextCaption,
+              nextCategory,
+              nextAes,
+              nextHlStart,
+              nextHlEnd,
+              next3d,
+              nextBox,
+              nextAiTs,
               now,
               dedupId
             )
@@ -1034,8 +2229,9 @@ export default {
         if (stmts.length > 0) {
           stmts.push(touchTimelineStmt(env.DB, now));
           await env.DB.batch(stmts);
+          invalidateHealthCache();
         }
-        return jsonResponse({ ok: true, applied });
+        return jsonResponse({ ok: true, applied, skippedUnchanged });
       }
 
       // DELETE /api/companion/media/:dedupId
@@ -1060,16 +2256,28 @@ export default {
         return jsonResponse({ ok: true, ...result });
       }
 
-      // GET / PUT /api/companion/profile
+      // GET / PUT /api/companion/profile (ETag + 304 skips re-downloading unchanged bundles)
       if (path === '/api/companion/profile') {
         if (request.method === 'GET') {
           const row = await env.DB.prepare(
             "SELECT value, updated_at FROM vault_meta WHERE key = 'customization_bundle'"
           ).first<{ value: string; updated_at: number }>();
-          return jsonResponse({
-            updatedAt: row?.updated_at ?? 0,
-            bundleJson: row?.value ?? '',
-          });
+          const updatedAt = row?.updated_at ?? 0;
+          const etag = `"profile-${updatedAt}"`;
+          if (request.headers.get('If-None-Match') === etag) {
+            return new Response(null, {
+              status: 304,
+              headers: { ETag: etag, 'Cache-Control': 'private, no-cache', ...CORS_HEADERS },
+            });
+          }
+          return jsonResponse(
+            {
+              updatedAt,
+              bundleJson: row?.value ?? '',
+            },
+            200,
+            { ETag: etag, 'Cache-Control': 'private, no-cache' }
+          );
         }
         if (request.method === 'PUT') {
           const body = (await request.json().catch(() => null)) as {
@@ -1086,7 +2294,7 @@ export default {
           const existing = await env.DB.prepare(
             "SELECT updated_at FROM vault_meta WHERE key = 'customization_bundle'"
           ).first<{ updated_at: number }>();
-          if (!existing || incomingTs >= existing.updated_at) {
+          if (!existing || incomingTs > existing.updated_at) {
             await env.DB.prepare(
               "INSERT INTO vault_meta (key, value, updated_at) VALUES ('customization_bundle', ?, ?) " +
                 'ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
