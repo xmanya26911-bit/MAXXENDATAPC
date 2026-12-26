@@ -27,6 +27,7 @@ export interface EdgeSyncOptions {
 interface PersistedEdgeSyncState {
   edgeUrl: string;
   lastTimelineEtag: string;
+  lastRemoteUpdatedAt: number;
   lastSyncAt: number;
   itemHashes: Record<string, string>;
   syncedTombstones: string[];
@@ -65,6 +66,7 @@ function loadPersistedState(store: VaultStore, edgeUrl: string): PersistedEdgeSy
         cachedPersistedState = {
           edgeUrl,
           lastTimelineEtag: typeof parsed.lastTimelineEtag === 'string' ? parsed.lastTimelineEtag : '',
+          lastRemoteUpdatedAt: typeof parsed.lastRemoteUpdatedAt === 'number' ? parsed.lastRemoteUpdatedAt : 0,
           lastSyncAt: typeof parsed.lastSyncAt === 'number' ? parsed.lastSyncAt : 0,
           itemHashes: parsed.itemHashes && typeof parsed.itemHashes === 'object' ? parsed.itemHashes : {},
           syncedTombstones: Array.isArray(parsed.syncedTombstones) ? parsed.syncedTombstones : [],
@@ -79,6 +81,7 @@ function loadPersistedState(store: VaultStore, edgeUrl: string): PersistedEdgeSy
   cachedPersistedState = {
     edgeUrl,
     lastTimelineEtag: '',
+    lastRemoteUpdatedAt: 0,
     lastSyncAt: 0,
     itemHashes: {},
     syncedTombstones: [],
@@ -173,8 +176,8 @@ function serializeItemForEdge(item: MediaItem) {
 /**
  * Bidirectional PC <-> Cloudflare Edge D1 metadata sync (Zero-Knowledge).
  * - Never sends Master Passphrase or Master Key.
- * - Pushes all local PC vault metadata rows + tombstones to D1.
- * - Pulls new Phone/HF-indexed rows back into local PC vault.json (without overwriting richer local metadata).
+ * - Pushes only new/changed local PC vault metadata rows + tombstones to D1.
+ * - Pulls new Phone/HF-indexed rows incrementally with ?since= + If-None-Match.
  */
 export async function syncWithEdgeD1(
   store: VaultStore,
@@ -274,14 +277,18 @@ export async function syncWithEdgeD1(
         stateDirty = true;
       }
 
-      // 3. Pull timeline conditionally with If-None-Match (304 Not Modified = only 2 D1 rows read!)
+      // 3. Pull timeline incrementally with ?since= + If-None-Match (304 = 2 D1 rows read, delta = only changed rows!)
       const tlHeaders: Record<string, string> = {
         Authorization: `Bearer ${target.token}`,
       };
       if (!forceFull && syncState.lastTimelineEtag) {
         tlHeaders['If-None-Match'] = syncState.lastTimelineEtag;
       }
-      const tlResp = await fetch(`${target.url}/api/companion/timeline`, {
+      const sinceParam =
+        !forceFull && syncState.lastRemoteUpdatedAt > 0
+          ? `?since=${syncState.lastRemoteUpdatedAt}`
+          : '';
+      const tlResp = await fetch(`${target.url}/api/companion/timeline${sinceParam}`, {
         method: 'GET',
         headers: tlHeaders,
       });
@@ -296,7 +303,12 @@ export async function syncWithEdgeD1(
         const payload = (await tlResp.json()) as {
           items?: Array<Partial<MediaItem> & { dedupId: string }>;
           deletedDedupIds?: string[];
+          updatedAt?: number;
         };
+        if (typeof payload.updatedAt === 'number' && payload.updatedAt > syncState.lastRemoteUpdatedAt) {
+          syncState.lastRemoteUpdatedAt = payload.updatedAt;
+          stateDirty = true;
+        }
         const freshDb = store.getDatabase();
         const remoteTombs = new Set((payload.deletedDedupIds ?? []).map((x) => x.toLowerCase()));
         let mutated = false;
