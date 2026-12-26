@@ -1,3 +1,6 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import type { MediaItem, VaultConfig } from '../types/vault';
 import type { VaultStore } from './store';
 
@@ -14,6 +17,21 @@ export interface EdgeSyncStatus {
   lastError: string;
 }
 
+export interface EdgeSyncOptions {
+  /** Force re-sending all items regardless of local fingerprint cache (Worker still diffs before writing). */
+  forceFull?: boolean;
+  /** Explicitly ask Edge Worker to scan HF S3 bucket for unindexed keys (disabled by default to save D1 quota). */
+  syncHf?: boolean;
+}
+
+interface PersistedEdgeSyncState {
+  edgeUrl: string;
+  lastTimelineEtag: string;
+  lastSyncAt: number;
+  itemHashes: Record<string, string>;
+  syncedTombstones: string[];
+}
+
 const edgeState: EdgeSyncStatus = {
   enabled: false,
   edgeUrl: DEFAULT_EDGE_SERVER_URL,
@@ -27,6 +45,64 @@ const edgeState: EdgeSyncStatus = {
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let syncInFlight: Promise<EdgeSyncStatus> | null = null;
+let cachedPersistedState: PersistedEdgeSyncState | null = null;
+let cachedStatePath = '';
+
+function stateFilePath(store: VaultStore): string {
+  return path.join(store.dbDir, 'edge-sync-state.json');
+}
+
+function loadPersistedState(store: VaultStore, edgeUrl: string): PersistedEdgeSyncState {
+  const filePath = stateFilePath(store);
+  if (cachedPersistedState && cachedStatePath === filePath && cachedPersistedState.edgeUrl === edgeUrl) {
+    return cachedPersistedState;
+  }
+  try {
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw) as Partial<PersistedEdgeSyncState>;
+      if (parsed && parsed.edgeUrl === edgeUrl) {
+        cachedPersistedState = {
+          edgeUrl,
+          lastTimelineEtag: typeof parsed.lastTimelineEtag === 'string' ? parsed.lastTimelineEtag : '',
+          lastSyncAt: typeof parsed.lastSyncAt === 'number' ? parsed.lastSyncAt : 0,
+          itemHashes: parsed.itemHashes && typeof parsed.itemHashes === 'object' ? parsed.itemHashes : {},
+          syncedTombstones: Array.isArray(parsed.syncedTombstones) ? parsed.syncedTombstones : [],
+        };
+        cachedStatePath = filePath;
+        return cachedPersistedState;
+      }
+    }
+  } catch {
+    // Ignore corrupt/missing sidecar cache; we rebuild it incrementally.
+  }
+  cachedPersistedState = {
+    edgeUrl,
+    lastTimelineEtag: '',
+    lastSyncAt: 0,
+    itemHashes: {},
+    syncedTombstones: [],
+  };
+  cachedStatePath = filePath;
+  return cachedPersistedState;
+}
+
+function savePersistedState(store: VaultStore, state: PersistedEdgeSyncState): void {
+  try {
+    const filePath = stateFilePath(store);
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(state), 'utf8');
+    fs.renameSync(tmpPath, filePath);
+    cachedPersistedState = state;
+    cachedStatePath = filePath;
+  } catch {
+    // Non-fatal; in-memory cache still prevents redundant pushes.
+  }
+}
+
+function hashSerializedItem(serialized: ReturnType<typeof serializeItemForEdge>): string {
+  return crypto.createHash('sha1').update(JSON.stringify(serialized)).digest('hex').slice(0, 16);
+}
 
 function resolveEdgeTarget(config: VaultConfig): {
   url: string;
@@ -100,7 +176,10 @@ function serializeItemForEdge(item: MediaItem) {
  * - Pushes all local PC vault metadata rows + tombstones to D1.
  * - Pulls new Phone/HF-indexed rows back into local PC vault.json (without overwriting richer local metadata).
  */
-export async function syncWithEdgeD1(store: VaultStore): Promise<EdgeSyncStatus> {
+export async function syncWithEdgeD1(
+  store: VaultStore,
+  options?: EdgeSyncOptions
+): Promise<EdgeSyncStatus> {
   if (syncInFlight) return syncInFlight;
 
   syncInFlight = (async () => {
@@ -114,10 +193,16 @@ export async function syncWithEdgeD1(store: VaultStore): Promise<EdgeSyncStatus>
       return { ...edgeState };
     }
 
+    const forceFull = Boolean(options?.forceFull);
+    const shouldSyncHf = Boolean(options?.syncHf);
+    const syncState = loadPersistedState(store, target.url);
+    const syncedTombSet = new Set(syncState.syncedTombstones.map((t) => t.toLowerCase()));
+
     edgeState.syncing = true;
     edgeState.lastError = '';
     let pushed = 0;
     let pulled = 0;
+    let stateDirty = false;
 
     try {
       const headers = {
@@ -125,8 +210,10 @@ export async function syncWithEdgeD1(store: VaultStore): Promise<EdgeSyncStatus>
         'Content-Type': 'application/json',
       };
 
-      // 1. Push tombstones (deletes) to Edge D1
-      const tombstoneIds = Object.keys(db.deletedDedupIds ?? {});
+      // 1. Push only NEW tombstones (deletes) to Edge D1
+      const tombstoneIds = Object.keys(db.deletedDedupIds ?? {})
+        .map((id) => id.trim().toLowerCase())
+        .filter((id) => id && (forceFull || !syncedTombSet.has(id)));
       if (tombstoneIds.length > 0) {
         const delResp = await fetch(`${target.url}/api/companion/delete-batch`, {
           method: 'POST',
@@ -136,29 +223,76 @@ export async function syncWithEdgeD1(store: VaultStore): Promise<EdgeSyncStatus>
         if (!delResp.ok) {
           throw new Error(`Edge delete-batch HTTP ${delResp.status}`);
         }
+        for (const id of tombstoneIds) {
+          syncedTombSet.add(id);
+          delete syncState.itemHashes[id];
+        }
+        syncState.syncedTombstones = Array.from(syncedTombSet).slice(-5000);
+        stateDirty = true;
       }
 
-      // 2. Push local items in batches of 100
-      const serialized = db.items.map(serializeItemForEdge);
-      for (let i = 0; i < serialized.length; i += 100) {
-        const batch = serialized.slice(i, i + 100);
+      // 2. Push only NEW or MODIFIED items (skips unchanged items completely!)
+      const activeIds = new Set<string>();
+      const changedBatch: Array<{
+        dedupId: string;
+        hash: string;
+        payload: ReturnType<typeof serializeItemForEdge>;
+      }> = [];
+      for (const item of db.items) {
+        const key = item.dedupId.trim().toLowerCase();
+        if (!key) continue;
+        activeIds.add(key);
+        const payload = serializeItemForEdge(item);
+        const hash = hashSerializedItem(payload);
+        if (forceFull || syncState.itemHashes[key] !== hash) {
+          changedBatch.push({ dedupId: key, hash, payload });
+        }
+      }
+
+      // Prune deleted keys from local hash cache
+      for (const cachedKey of Object.keys(syncState.itemHashes)) {
+        if (!activeIds.has(cachedKey)) {
+          delete syncState.itemHashes[cachedKey];
+          stateDirty = true;
+        }
+      }
+
+      for (let i = 0; i < changedBatch.length; i += 100) {
+        const slice = changedBatch.slice(i, i + 100);
         const upResp = await fetch(`${target.url}/api/companion/items/upsert`, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ items: batch }),
+          body: JSON.stringify({ items: slice.map((entry) => entry.payload) }),
         });
         if (!upResp.ok) {
           throw new Error(`Edge upsert HTTP ${upResp.status}`);
         }
-        pushed += batch.length;
+        for (const entry of slice) {
+          syncState.itemHashes[entry.dedupId] = entry.hash;
+        }
+        pushed += slice.length;
+        stateDirty = true;
       }
 
-      // 3. Pull any new items / tombstones indexed by Phone or HF S3 on Edge D1
+      // 3. Pull timeline conditionally with If-None-Match (304 Not Modified = only 2 D1 rows read!)
+      const tlHeaders: Record<string, string> = {
+        Authorization: `Bearer ${target.token}`,
+      };
+      if (!forceFull && syncState.lastTimelineEtag) {
+        tlHeaders['If-None-Match'] = syncState.lastTimelineEtag;
+      }
       const tlResp = await fetch(`${target.url}/api/companion/timeline`, {
         method: 'GET',
-        headers: { Authorization: `Bearer ${target.token}` },
+        headers: tlHeaders,
       });
-      if (tlResp.ok) {
+      if (tlResp.status === 304) {
+        // Nothing changed on Edge D1 since last pull.
+      } else if (tlResp.ok) {
+        const nextEtag = tlResp.headers.get('ETag') || '';
+        if (nextEtag && nextEtag !== syncState.lastTimelineEtag) {
+          syncState.lastTimelineEtag = nextEtag;
+          stateDirty = true;
+        }
         const payload = (await tlResp.json()) as {
           items?: Array<Partial<MediaItem> & { dedupId: string }>;
           deletedDedupIds?: string[];
@@ -175,6 +309,8 @@ export async function syncWithEdgeD1(store: VaultStore): Promise<EdgeSyncStatus>
             if (remoteTombs.has(key)) {
               mutated = true;
               nextTombs[key] = nextTombs[key] ?? Date.now();
+              delete syncState.itemHashes[key];
+              stateDirty = true;
             } else {
               surviving.push(item);
             }
@@ -183,6 +319,13 @@ export async function syncWithEdgeD1(store: VaultStore): Promise<EdgeSyncStatus>
             freshDb.items = surviving;
             freshDb.deletedDedupIds = nextTombs;
           }
+          for (const t of remoteTombs) {
+            if (!syncedTombSet.has(t)) {
+              syncedTombSet.add(t);
+              stateDirty = true;
+            }
+          }
+          syncState.syncedTombstones = Array.from(syncedTombSet).slice(-5000);
         }
 
         const localByDedup = new Map(freshDb.items.map((i) => [i.dedupId.toLowerCase(), i]));
@@ -190,7 +333,7 @@ export async function syncWithEdgeD1(store: VaultStore): Promise<EdgeSyncStatus>
           const key = (r.dedupId || '').trim().toLowerCase();
           if (!key || remoteTombs.has(key)) continue;
           if (!localByDedup.has(key)) {
-            freshDb.items.push({
+            const addedItem: MediaItem = {
               uuid: r.uuid || key,
               originalFilename: r.originalFilename || `IMG_${key.slice(0, 12)}.jpg`,
               mimeType: r.mimeType || 'application/octet-stream',
@@ -230,9 +373,12 @@ export async function syncWithEdgeD1(store: VaultStore): Promise<EdgeSyncStatus>
               purgeAt: null,
               integrityStatus: 'unverified',
               lastVerifiedAt: null,
-            });
+            };
+            freshDb.items.push(addedItem);
+            syncState.itemHashes[key] = hashSerializedItem(serializeItemForEdge(addedItem));
             pulled++;
             mutated = true;
+            stateDirty = true;
           }
         }
 
@@ -241,13 +387,20 @@ export async function syncWithEdgeD1(store: VaultStore): Promise<EdgeSyncStatus>
         }
       }
 
-      // 4. Ask Edge to sweep Hugging Face bucket into D1 if configured (best-effort)
-      await fetch(`${target.url}/api/companion/sync-hf`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${target.token}` },
-      }).catch(() => {});
+      // 4. Only sweep Hugging Face bucket into D1 when explicitly requested (never on automatic saves!)
+      if (shouldSyncHf) {
+        await fetch(`${target.url}/api/companion/sync-hf`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${target.token}` },
+        }).catch(() => {});
+      }
 
-      edgeState.lastSyncAt = Date.now();
+      const now = Date.now();
+      syncState.lastSyncAt = now;
+      if (stateDirty || pushed > 0 || pulled > 0) {
+        savePersistedState(store, syncState);
+      }
+      edgeState.lastSyncAt = now;
       edgeState.lastPushedCount = pushed;
       edgeState.lastPulledCount = pulled;
     } catch (err) {
@@ -264,9 +417,9 @@ export async function syncWithEdgeD1(store: VaultStore): Promise<EdgeSyncStatus>
 }
 
 /**
- * Debounced background sync triggered whenever the local PC vault database changes.
+ * Debounced incremental background sync triggered when the local PC vault database changes.
  */
-export function scheduleEdgeSync(store: VaultStore, delayMs = 2000): void {
+export function scheduleEdgeSync(store: VaultStore, delayMs = 5000): void {
   try {
     const target = resolveEdgeTarget(store.getDatabase().config);
     if (!target.url || !target.token) return;
